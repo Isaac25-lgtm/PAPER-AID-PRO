@@ -546,19 +546,35 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                     "title_page": project.title_page,
                     "plan": project.plan,
                     "plan_status": project.plan_status,
-                    "document_id": project.document_id,
+                    "plan_version": project.plan_version,
+                    "plan_review": project.plan_review,
+                    # Per chapter: its document (in documents/) and each section's text and decision stamps.
+                    "chapters": project.sections,
                     "evidence": [
-                        {"id": e.id, "statement": e.statement, "passage": e.passage, "source": e.source}
+                        {
+                            "id": e.id,
+                            "paper_id": e.paper_id,
+                            "chapter": e.chapter,
+                            "identity": e.identity,
+                            "statement": e.statement,
+                            "passage": e.passage,
+                            "source": e.source,
+                        }
                         for e in evidence
                     ],
                     "steps": [
                         {
+                            "id": j.id,
                             "kind": j.kind,
                             "chapter": j.chapter,
                             "request": j.request,
                             "status": j.status,
+                            "error": j.error,
                             "warnings": j.warnings,
+                            "usage": j.usage,
+                            "result": j.result,
                             "at": j.created_at,
+                            "finished_at": j.finished_at,
                         }
                         for j in steps
                     ],
@@ -588,7 +604,15 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                     "id": chat.id,
                     "title": chat.title,
                     "messages": [
-                        {"role": m.role, "content": m.content, "citations": m.citations, "at": m.created_at}
+                        {
+                            "id": m.id,
+                            "role": m.role,
+                            "content": m.content,
+                            "citations": m.citations,
+                            "model": m.model,
+                            "client_id": m.client_id,
+                            "at": m.created_at,
+                        }
                         for m in said
                     ],
                 },
@@ -608,7 +632,8 @@ README = (
     "documents/: each document as Word and as structured JSON with its citation records, plus its version history "
     "(*.history.json)\n"
     "research/: your research conversations; research/deep/: your Deep research reports and the sources found\n"
-    "proposals/: research proposals PaperAid generated for you: your details, the plan, the evidence and each step\n"
+    "proposals/: research proposals PaperAid generated for you: your details, the plan, each chapter's sections, the\n"
+    "  evidence and each step with what it used and produced (the chapters are in documents/)\n"
     "assistant/: your conversations with the AI assistant\n"
     "uploads/: every PDF you uploaded\n"
     "consents.json: what you agreed to and when\n"

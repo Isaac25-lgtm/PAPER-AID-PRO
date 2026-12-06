@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Calculator, CheckCircle2, FileText, Loader2, PenLine, Trash2, Wand2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { AIError } from "@/components/GroundedAnswerView";
@@ -40,6 +40,15 @@ export default function GeneratorProjectPage() {
     queryFn: () => api.get<ResearchProject>(`/generator/projects/${id}`),
     refetchInterval: (query) => (query.state.data?.active_job ? POLL_MS : false),
   });
+  // When a step finishes, the documents it wrote appear in Documents and on the dashboard (audit RG19).
+  const wasActive = useRef(false);
+  const activeNow = Boolean(project.data?.active_job);
+  useEffect(() => {
+    if (wasActive.current && !activeNow) {
+      for (const key of ["documents", "document", "progress", "generator-projects"]) void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+    wasActive.current = activeNow;
+  }, [activeNow, queryClient]);
   const setProject = (p: ResearchProject) => {
     queryClient.setQueryData(["generator-project", id], p);
     void queryClient.invalidateQueries({ queryKey: ["generator-projects"] });
@@ -76,7 +85,12 @@ export default function GeneratorProjectPage() {
       <Link to="/generator" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" /> Your proposals</Link>
       <PageHeader
         title={p.title}
-        subtitle={<span className="flex flex-wrap items-center gap-2"><Badge>{LEVEL_LABELS[p.level]}</Badge><span>Research proposal, Chapters One to Three</span></span>}
+        subtitle={
+          <span className="flex flex-wrap items-center gap-2">
+            <Badge>{LEVEL_LABELS[p.level]}</Badge>
+            <span>Research proposal, Chapters One to Three, following {p.guide_label}</span>
+          </span>
+        }
         actions={
           <Button variant="ghost" size="sm" loading={remove.isPending} onClick={() => { if (window.confirm("Delete this proposal? Its plan and steps are removed; chapters already saved stay in Documents.")) remove.mutate(); }}>
             <Trash2 className="h-4 w-4" /> Delete
@@ -85,23 +99,35 @@ export default function GeneratorProjectPage() {
       />
       <div className="space-y-4">
         {status.data && !aiReady && (
-          <Alert kind="info" title="AI is not connected yet">The plan and the chapters are written once the AI provider is connected. The sample-size calculator works now.</Alert>
-        )}
-        {p.active_job && (
-          <Alert kind="info" title={`PaperAid is working on ${jobLabel(p.active_job)}`}>
-            <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" aria-hidden />{p.active_job.stage || "Waiting to start"}. This can take several minutes; you can leave this page.</span>
+          <Alert kind="info" title={status.data.enabled ? "AI is not available for your account yet" : "Writing is switched off for now"}>
+            The plan and the chapters are written once it is switched on. The sample-size calculator works now.
           </Alert>
         )}
-        {!p.active_job && last?.status === "failed" && <Alert kind="error" title={`Writing ${jobLabel(last)} did not finish`}>{last.error ?? "Please try again."}</Alert>}
-        {!p.active_job && last?.status === "succeeded" && last.warnings.length > 0 && (
-          <Alert kind="warning" title={`Check these in ${jobLabel(last)}`}>
-            <ul className="list-disc pl-5">{last.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
-          </Alert>
-        )}
+        {p.citation_note && <p className="text-xs text-slate-500">{p.citation_note}</p>}
+        {/* Announced to screen readers as the step moves on and when it ends (audit RG24). */}
+        <div role="status" aria-live="polite" className="space-y-4">
+          {p.active_job && (
+            <Alert kind="info" title={`PaperAid is working on ${jobLabel(p.active_job)}`}>
+              <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" aria-hidden />{p.active_job.stage || "Waiting to start"}. This can take several minutes; you can leave this page.</span>
+            </Alert>
+          )}
+          {!p.active_job && last?.status === "failed" && <Alert kind="error" title={`Writing ${jobLabel(last)} did not finish`}>{last.error ?? "Please try again."}</Alert>}
+          {!p.active_job && last?.status === "succeeded" && last.result?.separate_copy && last.result.document_id && (
+            <Alert kind="warning" title="Saved as a separate document">
+              You had edited this chapter, so the new version was not written over it.{" "}
+              <Link className="font-medium underline" to={`/documents/${last.result.document_id}`}>Open the new version</Link> and compare.
+            </Alert>
+          )}
+          {!p.active_job && last?.status === "succeeded" && last.warnings.length > 0 && (
+            <Alert kind="warning" title={`Check these in ${jobLabel(last)}`}>
+              <ul className="list-disc pl-5">{last.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+            </Alert>
+          )}
+        </div>
         {start.error && <AIError error={start.error} />}
 
         <PlanSection project={p} busy={busy} aiReady={aiReady} onStart={() => start.mutate({ kind: "plan" })} onSaved={setProject} />
-        <SampleSection project={p} onSaved={setProject} />
+        <SampleSection project={p} busy={busy} onSaved={setProject} />
         <Card className="p-5">
           <h2 className="mb-1 font-semibold text-slate-950">3. Chapters</h2>
           <p className="mb-4 text-sm text-slate-600">Each chapter is written from the approved plan and saved as a document you can edit, cite in and export. Objectives and questions are placed exactly as approved.</p>
@@ -122,17 +148,28 @@ export default function GeneratorProjectPage() {
 // ------------------------------------------------------------------------------------------------------- plan
 function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: ResearchProject; busy: boolean; aiReady: boolean; onStart: () => void; onSaved: (p: ResearchProject) => void }) {
   const [editing, setEditing] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const plan = project.plan;
+  const raised = project.plan_review.issues ?? [];
+  const assumed = plan?.sampling_assumed ?? [];
+  const mustConfirm = raised.length > 0 || assumed.length > 0;
+  useEffect(() => setAcknowledged(false), [project.plan_version]);
   const approve = useMutation({
-    mutationFn: () => api.post<ResearchProject>(`/generator/projects/${project.id}/plan/approve`, { base_version: project.plan_version }),
+    mutationFn: () => api.post<ResearchProject>(`/generator/projects/${project.id}/plan/approve`, { base_version: project.plan_version, acknowledged }),
     onSuccess: onSaved,
   });
+  const closeEditor = (p?: ResearchProject) => {
+    if (p) onSaved(p);
+    setEditing(false);
+    requestAnimationFrame(() => heading.current?.focus()); // focus returns to the plan (RG24)
+  };
 
   return (
     <Card className="p-5">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="font-semibold text-slate-950">1. The plan</h2>
+          <h2 ref={heading} tabIndex={-1} className="font-semibold text-slate-950 outline-none">1. The plan</h2>
           <p className="text-sm text-slate-600">Title, problem, objectives, questions, design and sampling. Nothing is written until you approve it.</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -143,7 +180,7 @@ function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: Re
         </div>
       </div>
       {!plan && <p className="text-sm text-slate-500">No plan yet.</p>}
-      {plan && editing && <PlanEditor project={project} plan={plan} onDone={(p) => { if (p) onSaved(p); setEditing(false); }} />}
+      {plan && editing && <PlanEditor project={project} plan={plan} busy={busy} onDone={closeEditor} />}
       {plan && !editing && (
         <>
           <PlanView plan={plan} />
@@ -153,8 +190,16 @@ function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: Re
           {project.advice.length > 0 && (
             <div className="mt-3"><Alert kind="info" title="Advice from the guide"><ul className="list-disc pl-5">{project.advice.map((x) => <li key={x}>{x}</li>)}</ul></Alert></div>
           )}
-          {(project.plan_review.issues ?? []).length > 0 && (
-            <div className="mt-3"><Alert kind="info" title="What the review noticed"><ul className="list-disc pl-5">{project.plan_review.issues!.map((x) => <li key={x}>{x}</li>)}</ul></Alert></div>
+          {raised.length > 0 && (
+            <div className="mt-3"><Alert kind="warning" title="What the review raised"><ul className="list-disc pl-5">{raised.map((x) => <li key={x}>{x}</li>)}</ul></Alert></div>
+          )}
+          {assumed.length > 0 && (
+            <div className="mt-3">
+              <Alert kind="info" title="Settings PaperAid assumed for the sample size">
+                <ul className="list-disc pl-5">{assumed.map((x) => <li key={x}>{x}</li>)}</ul>
+                Change them in the sample-size calculator if your study needs others.
+              </Alert>
+            </div>
           )}
           {plan.questions_for_student.length > 0 && (
             <div className="mt-3"><Alert kind="info" title="Questions for you"><ul className="list-disc pl-5">{plan.questions_for_student.map((x) => <li key={x}>{x}</li>)}</ul></Alert></div>
@@ -163,9 +208,17 @@ function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: Re
             {project.plan_status === "approved" ? (
               <span className="inline-flex items-center gap-1 text-sm font-medium text-green-700"><CheckCircle2 className="h-4 w-4" /> Approved</span>
             ) : (
-              <Button onClick={() => approve.mutate()} loading={approve.isPending} disabled={busy || project.problems.length > 0}>
-                <CheckCircle2 className="h-4 w-4" /> Approve the plan
-              </Button>
+              <>
+                {mustConfirm && (
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+                    I have checked the points above
+                  </label>
+                )}
+                <Button onClick={() => approve.mutate()} loading={approve.isPending} disabled={busy || project.problems.length > 0 || (mustConfirm && !acknowledged)}>
+                  <CheckCircle2 className="h-4 w-4" /> Approve the plan
+                </Button>
+              </>
             )}
             {approve.error && <span className="text-sm text-red-700">{errorMessage(approve.error)}</span>}
           </div>
@@ -192,7 +245,16 @@ function PlanView({ plan }: { plan: ProposalPlan }) {
       <div className="sm:col-span-2"><Field label="Problem">{plan.problem}</Field></div>
       <div className="sm:col-span-2"><Field label="Purpose">{plan.purpose}</Field></div>
       <Field label="Specific objectives"><ol className="list-decimal pl-5">{plan.specific_objectives.map((o) => <li key={o}>{o}</li>)}</ol></Field>
-      <Field label={questionsLabel}><ol className="list-decimal pl-5">{(plan.questions_kind === "HYPOTHESES" ? plan.alternative_hypotheses : plan.research_questions).map((q) => <li key={q}>{q}</li>)}</ol></Field>
+      <Field label={questionsLabel}>
+        {plan.primary_question && <p className="mb-1 font-medium">{plan.primary_question}</p>}
+        <ol className="list-decimal pl-5">{plan.research_questions.map((q) => <li key={q}>{q}</li>)}</ol>
+        {plan.questions_kind === "HYPOTHESES" && plan.alternative_hypotheses.length > 0 && (
+          <>
+            <p className="mt-1 text-xs text-slate-500">Alternative hypotheses</p>
+            <ol className="list-decimal pl-5">{plan.alternative_hypotheses.map((q) => <li key={q}>{q}</li>)}</ol>
+          </>
+        )}
+      </Field>
       <Field label="Design">{plan.design}</Field>
       <Field label="Study area and population">{[plan.study_area, plan.population].filter(Boolean).join("; ")}</Field>
       <Field label="Sampling">{plan.sampling}</Field>
@@ -204,14 +266,19 @@ function PlanView({ plan }: { plan: ProposalPlan }) {
   );
 }
 
-function PlanEditor({ project, plan, onDone }: { project: ResearchProject; plan: ProposalPlan; onDone: (p?: ResearchProject) => void }) {
+function PlanEditor({ project, plan, busy, onDone }: { project: ResearchProject; plan: ProposalPlan; busy: boolean; onDone: (p?: ResearchProject) => void }) {
   const hypotheses = plan.questions_kind === "HYPOTHESES";
+  // The version this form was opened on: a save after someone else's change is refused, never merged (RG19).
+  const [baseVersion] = useState(project.plan_version);
+  const [alignment, setAlignment] = useState(plan.alignment);
   const [draft, setDraft] = useState({
     title: plan.title,
     problem: plan.problem,
     purpose: plan.purpose,
+    primary_question: plan.primary_question,
     objectives: plan.specific_objectives.join("\n"),
-    questions: (hypotheses ? plan.alternative_hypotheses : plan.research_questions).join("\n"),
+    questions: plan.research_questions.join("\n"),
+    alternatives: plan.alternative_hypotheses.join("\n"),
     design: plan.design,
     study_area: plan.study_area,
     population: plan.population,
@@ -228,7 +295,11 @@ function PlanEditor({ project, plan, onDone }: { project: ResearchProject; plan:
         title: draft.title.trim(),
         problem: draft.problem.trim(),
         purpose: draft.purpose.trim(),
+        primary_question: draft.primary_question.trim(),
         specific_objectives: lines(draft.objectives),
+        research_questions: lines(draft.questions),
+        alternative_hypotheses: hypotheses ? lines(draft.alternatives) : plan.alternative_hypotheses,
+        alignment,
         design: draft.design.trim(),
         study_area: draft.study_area.trim(),
         population: draft.population.trim(),
@@ -236,9 +307,8 @@ function PlanEditor({ project, plan, onDone }: { project: ResearchProject; plan:
         inclusion: draft.inclusion.trim(),
         theory: draft.theory.trim(),
         scope: draft.scope.trim(),
-        ...(hypotheses ? { alternative_hypotheses: lines(draft.questions) } : { research_questions: lines(draft.questions) }),
       };
-      return api.put<ResearchProject>(`/generator/projects/${project.id}/plan`, { plan: next, base_version: project.plan_version });
+      return api.put<ResearchProject>(`/generator/projects/${project.id}/plan`, { plan: next, base_version: baseVersion });
     },
     onSuccess: (p) => onDone(p),
   });
@@ -255,8 +325,26 @@ function PlanEditor({ project, plan, onDone }: { project: ResearchProject; plan:
       <div><Label htmlFor="plan-title">Title</Label><Input id="plan-title" value={draft.title} onChange={set("title")} /></div>
       {text("problem", "Problem", 5)}
       {text("purpose", "Purpose", 2)}
+      {text("primary_question", "Primary research question", 2)}
       {text("objectives", "Specific objectives (one per line)", 4)}
-      {text("questions", hypotheses ? "Hypotheses (one per line)" : "Research questions (one per line)", 4)}
+      {text("questions", hypotheses ? "Null hypotheses, and any descriptive questions (one per line)" : "Research questions (one per line)", 4)}
+      {hypotheses && text("alternatives", "Alternative hypotheses, one for each null hypothesis, in the same order", 4)}
+      {alignment.length > 0 && (
+        <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
+          <legend className="px-1 text-sm font-medium text-slate-800">How each objective will be answered</legend>
+          {alignment.map((row, index) => (
+            <div key={index} className="grid gap-2 sm:grid-cols-3">
+              {(["data", "collection", "analysis"] as const).map((key) => (
+                <div key={key}>
+                  <Label htmlFor={`align-${index}-${key}`}>Objective {row.objective}: {key === "data" ? "data needed" : key}</Label>
+                  <Input id={`align-${index}-${key}`} value={row[key]} maxLength={key === "analysis" ? 1000 : 800}
+                    onChange={(e) => setAlignment(alignment.map((r, i) => (i === index ? { ...r, [key]: e.target.value } : r)))} />
+                </div>
+              ))}
+            </div>
+          ))}
+        </fieldset>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {text("design", "Design", 2)}
         {text("sampling", "Sampling", 2)}
@@ -268,7 +356,7 @@ function PlanEditor({ project, plan, onDone }: { project: ResearchProject; plan:
       {text("scope", "Scope", 3)}
       {save.error && <Alert kind="error">{errorMessage(save.error)}</Alert>}
       <div className="flex gap-2">
-        <Button type="submit" loading={save.isPending}>Save the plan</Button>
+        <Button type="submit" loading={save.isPending} disabled={busy}>Save the plan</Button>
         <Button type="button" variant="ghost" onClick={() => onDone()}>Cancel</Button>
       </div>
     </form>
@@ -282,21 +370,26 @@ const DEFAULT_SAMPLE: SampleSize = {
 };
 const NEEDS_POPULATION: SampleMethod[] = ["YAMANE", "KREJCIE_MORGAN", "CENSUS"];
 
-function SampleSection({ project, onSaved }: { project: ResearchProject; onSaved: (p: ResearchProject) => void }) {
+function SampleSection({ project, busy, onSaved }: { project: ResearchProject; busy: boolean; onSaved: (p: ResearchProject) => void }) {
   const initial = (): SampleSize =>
     project.plan?.sample_size ?? { ...DEFAULT_SAMPLE, population: project.inputs.population_size, population_source: project.inputs.population_source };
   const [sample, setSample] = useState<SampleSize>(initial);
   const planVersion = project.plan_version;
   useEffect(() => setSample(initial()), [planVersion]);
-  const set = <K extends keyof SampleSize>(key: K, value: SampleSize[K]) => setSample({ ...sample, [key]: value });
   const num = (value: string) => (value === "" ? null : Number(value));
 
   const calc = useMutation({ mutationFn: () => api.post<{ size: number | null; steps: string; missing: string }>(`/generator/projects/${project.id}/sample-size`, { sample_size: sample }) });
+  const set = <K extends keyof SampleSize>(key: K, value: SampleSize[K]) => {
+    setSample({ ...sample, [key]: value });
+    calc.reset(); // a result shown is always the result of the figures shown (RG19)
+  };
+  const edited = JSON.stringify(sample) !== JSON.stringify(initial());
   const save = useMutation({
     mutationFn: () => api.put<ResearchProject>(`/generator/projects/${project.id}/plan`, { plan: { ...project.plan!, sample_size: sample }, base_version: project.plan_version }),
     onSuccess: onSaved,
   });
-  const result = calc.data ?? (project.plan ? project.sample : null);
+  const result = calc.data ?? (project.plan && !edited ? project.sample : null);
+  const adjusted = sample.design_effect !== null || sample.nonresponse_rate !== null;
 
   return (
     <Card className="p-5">
@@ -350,6 +443,24 @@ function SampleSection({ project, onSaved }: { project: ResearchProject; onSaved
           </div>
         )}
       </div>
+      {sample.method !== "NOT_APPLICABLE" && sample.method !== "SATURATION" && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div>
+            <Label htmlFor="s-deff">Design effect (optional)</Label>
+            <Input id="s-deff" type="number" step="0.1" min={1} max={100} value={sample.design_effect ?? ""} onChange={(e) => set("design_effect", num(e.target.value))} />
+          </div>
+          <div>
+            <Label htmlFor="s-nr">Expected non-response (optional, e.g. 0.1)</Label>
+            <Input id="s-nr" type="number" step="0.01" min={0} max={0.9} value={sample.nonresponse_rate ?? ""} onChange={(e) => set("nonresponse_rate", num(e.target.value))} />
+          </div>
+          {adjusted && (
+            <div>
+              <Label htmlFor="s-adj">Where these come from</Label>
+              <Input id="s-adj" value={sample.adjustment_source} maxLength={300} onChange={(e) => set("adjustment_source", e.target.value)} />
+            </div>
+          )}
+        </div>
+      )}
       {(sample.method === "AUTHOR_STATED" || sample.method === "SATURATION") && (
         <div className="mt-3">
           <Label htmlFor="s-why">Why that number</Label>
@@ -358,7 +469,7 @@ function SampleSection({ project, onSaved }: { project: ResearchProject; onSaved
       )}
       <div className="mt-4 flex flex-wrap gap-2">
         <Button variant="secondary" onClick={() => calc.mutate()} loading={calc.isPending}><Calculator className="h-4 w-4" /> Calculate</Button>
-        {project.plan && <Button variant="secondary" onClick={() => save.mutate()} loading={save.isPending}>Use in the plan</Button>}
+        {project.plan && <Button variant="secondary" onClick={() => save.mutate()} loading={save.isPending} disabled={busy}>Use in the plan</Button>}
       </div>
       {(calc.error || save.error) && <div className="mt-3"><Alert kind="error">{errorMessage(calc.error ?? save.error)}</Alert></div>}
       {result && (
@@ -391,7 +502,7 @@ function ChapterRow({ chapter, approved, busy, aiReady, onWrite, onRevise }: { c
             </Link>
           )}
           {chapter.written && <Button variant="secondary" size="sm" disabled={!canWrite} onClick={() => setAsking(!asking)}>Ask for changes</Button>}
-          <Button variant={chapter.written ? "ghost" : "primary"} size="sm" disabled={!canWrite} onClick={() => { if (!chapter.written || window.confirm("Write this chapter again? The new version replaces the current one in its document (an earlier version stays in its history).")) onWrite(); }}>
+          <Button variant={chapter.written ? "ghost" : "primary"} size="sm" disabled={!canWrite} onClick={() => { if (!chapter.written || window.confirm("Write this chapter again? The new version replaces the current one in its document, and the earlier version stays in its history. If you have edited the chapter, the new version is saved as a separate document instead.")) onWrite(); }}>
             <Wand2 className="h-4 w-4" /> {chapter.written ? "Write again" : "Write"}
           </Button>
         </div>
@@ -408,7 +519,7 @@ function ChapterRow({ chapter, approved, busy, aiReady, onWrite, onRevise }: { c
       {asking && (
         <form className="mt-3 space-y-2" onSubmit={(e) => { e.preventDefault(); if (request.trim().length >= 5) { onRevise(request.trim()); setRequest(""); setAsking(false); } }}>
           <Label htmlFor={`rev-${chapter.number}`}>What should change? Name the section if it is only one.</Label>
-          <Textarea id={`rev-${chapter.number}`} rows={3} maxLength={4000} value={request} onChange={(e) => setRequest(e.target.value)} placeholder="e.g. In 1.2 Problem Statement, make the gap specific to rural caregivers." />
+          <Textarea id={`rev-${chapter.number}`} rows={3} maxLength={4000} value={request} onChange={(e) => setRequest(e.target.value)} placeholder="e.g. In 1.2 Problem Statement, make the gap specific to the study area." />
           <Button type="submit" size="sm" disabled={request.trim().length < 5}>Send</Button>
         </form>
       )}

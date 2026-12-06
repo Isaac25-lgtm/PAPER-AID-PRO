@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     tasks_location: str = "europe-west4"
     tasks_queue: str = "paper-processing"
     tasks_target_url: str = ""  # public URL of this service, used as the Cloud Tasks target + OIDC audience
+    # The proposal generator's steps run for up to 30 minutes each, so they go to their own queue (and, optionally,
+    # their own worker service) and never hold up paper processing (audit RG04). Required for the generator on Cloud
+    # Tasks.
+    tasks_generation_queue: str = ""
+    tasks_generation_target_url: str = ""  # default: TASKS_TARGET_URL
     tasks_service_account: str = ""  # service account Cloud Tasks signs OIDC tokens as
 
     # --- Scholarly APIs -------------------------------------------------------------------------------
@@ -92,6 +97,11 @@ class Settings(BaseSettings):
     # deepseek-flash); AI_REASONING_MODEL, when set, takes planning and review (e.g. deepseek-v4-pro).
     ai_reasoning_model: str = ""
     deepseek_thinking: bool = True  # DeepSeek's thinking mode; its reasoning text is never shown or stored
+    deepseek_max_concurrency: int = 8  # model calls in flight per instance, across every feature
+    # The proposal generator and the assistant have their own switches (off by default), so turning on a provider for
+    # the existing features never also turns these on (audit RG25).
+    generator_enabled: bool = False
+    assistant_enabled: bool = False
     embedding_provider: EmbeddingProvider = "none"
     embedding_model: str = ""
     embedding_dimensions: int = Field(default=1536, frozen=True)  # fixed by the pgvector column
@@ -116,7 +126,12 @@ class Settings(BaseSettings):
     rate_limit_ai_per_min: int = 10
     rate_limit_upload_per_hour: int = 30
     rate_limit_deep_research_per_hour: int = 12
-    rate_limit_generation_per_hour: int = 20  # research generator writing steps
+    rate_limit_generation_per_hour: int = 6  # research generator writing steps, per person
+    rate_limit_generation_per_day: int = 20  # per person
+    rate_limit_assistant_per_min: int = 6  # assistant messages, a bucket of their own (audit RG18)
+    # Across all accounts: steps running or waiting at once, and steps started per day (audit RG09).
+    generation_max_active: int = 4
+    generation_max_per_day: int = 200
 
     @field_validator("database_url")
     @classmethod

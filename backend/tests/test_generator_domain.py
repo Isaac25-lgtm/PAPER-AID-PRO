@@ -34,7 +34,14 @@ PLAN = {
     "study_area": "Mukono District",
     "population": "Caregivers of children under two",
     "sampling": "Multi-stage cluster sampling of parishes and households.",
-    "sample_size": {"method": "YAMANE", "population": 2400, "margin": 0.05, "confidence": 95, "proportion": 0.5},
+    "sample_size": {
+        "method": "YAMANE",
+        "population": 2400,
+        "population_source": "District register, 2026",  # a population figure needs its source (audit RG16)
+        "margin": 0.05,
+        "confidence": 95,
+        "proportion": 0.5,
+    },
     "inclusion": "Caregivers of children aged 6-23 months living in the district for six months.",
     "variables": {"independent": ["distance", "attitudes", "health worker advice"], "dependent": ["vaccine uptake"]},
     "alignment": [
@@ -156,6 +163,11 @@ def test_sample_sizes_are_calculated_by_code_from_the_students_figures():  # PAP
     assert rulebook.chapter_blockers(plan(sample_size={"method": "YAMANE"}), 1) == []
     assert rulebook.chapter_blockers(plan(sample_size={"method": "SATURATION", "stated": 20}), 3)
     qualitative = plan(study_type="QUALITATIVE", sample_size={"method": "SATURATION", "stated": 20})
+    assert rulebook.chapter_blockers(qualitative, 3)  # a stated number needs its reason (audit RG16)
+    qualitative = plan(
+        study_type="QUALITATIVE",
+        sample_size={"method": "SATURATION", "stated": 20, "rationale": "Saturation is usual at 15 to 25 interviews."},
+    )
     assert rulebook.chapter_blockers(qualitative, 3) == []
 
 

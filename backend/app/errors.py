@@ -122,3 +122,18 @@ class AIOutputInvalid(AppError):
 
     status_code = 502
     code = "AI_OUTPUT_INVALID"
+
+
+class AIUnavailable(AppError):
+    """The AI provider cannot serve requests for a reason only the operator can fix (a rejected key, an empty balance,
+    a rejected request). Not retried; the cause is logged, never shown."""
+
+    status_code = 503
+    code = "AI_UNAVAILABLE"
+
+
+class BudgetExceeded(AppError):
+    """A background step reached its ceiling of AI requests or its time limit. Not retried."""
+
+    status_code = 503
+    code = "AI_BUDGET_EXCEEDED"

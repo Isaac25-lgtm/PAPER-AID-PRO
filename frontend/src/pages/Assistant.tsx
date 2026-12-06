@@ -26,7 +26,7 @@ export function ReplyText({ content, citations }: { content: string; citations: 
         if (!cited) return <Fragment key={i}>{part}</Fragment>;
         if (!citation) return null;
         return (
-          <Link key={i} to={`/papers/${citation.paper_id}`} title={citation.title} className="mx-0.5 align-super text-xs font-semibold text-brand-700 hover:underline">
+          <Link key={i} to={`/papers/${citation.paper_id}`} title={citation.title} aria-label={`Source ${citation.marker.slice(1)}: ${citation.title}`} className="mx-0.5 align-super text-xs font-semibold text-brand-700 hover:underline">
             {citation.marker.slice(1)}
           </Link>
         );
@@ -40,7 +40,7 @@ export default function AssistantPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const status = useQuery({ queryKey: ["assistant-status"], queryFn: () => api.get<{ ai: boolean }>("/assistant/status") });
+  const status = useQuery({ queryKey: ["assistant-status"], queryFn: () => api.get<{ ai: boolean; enabled: boolean }>("/assistant/status") });
   const list = useQuery({ queryKey: ["assistant-conversations"], queryFn: () => api.get<AssistantConversation[]>("/assistant/conversations") });
   const detail = useQuery({
     queryKey: ["assistant-conversation", id],
@@ -50,6 +50,10 @@ export default function AssistantPage() {
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  // A conversation created for the first message is kept even if that message fails (audit RG18).
+  const created = useRef<string | null>(null);
+  // One client id per question: sending the same question again after a failure never asks twice.
+  const attempt = useRef<{ content: string; clientId: string } | null>(null);
 
   const create = useMutation({
     mutationFn: () => api.post<AssistantConversation>("/assistant/conversations"),
@@ -60,26 +64,29 @@ export default function AssistantPage() {
   });
   const send = useMutation({
     mutationFn: async (content: string) => {
-      let conversationId = id;
+      let conversationId = id ?? created.current;
       if (!conversationId) {
-        const created = await api.post<AssistantConversation>("/assistant/conversations");
-        conversationId = created.id;
+        conversationId = (await api.post<AssistantConversation>("/assistant/conversations")).id;
+        created.current = conversationId;
       }
-      await api.post(`/assistant/conversations/${conversationId}/messages`, { content });
+      if (attempt.current?.content !== content) attempt.current = { content, clientId: crypto.randomUUID() };
+      await api.post(`/assistant/conversations/${conversationId}/messages`, { content, client_id: attempt.current.clientId });
       return conversationId;
     },
     onMutate: (content) => setPending(content),
-    onSuccess: (conversationId) => {
+    onSuccess: () => {
       setDraft("");
-      if (conversationId !== id) navigate(`/assistant/${conversationId}`);
+      attempt.current = null;
     },
-    onSettled: async (conversationId) => {
+    onSettled: async () => {
       // The question is stored even when the model fails, so the conversation is reloaded either way.
+      const conversationId = id ?? created.current;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["assistant-conversations"] }),
         conversationId ? queryClient.invalidateQueries({ queryKey: ["assistant-conversation", conversationId] }) : undefined,
       ]);
       setPending(null);
+      if (conversationId && conversationId !== id) navigate(`/assistant/${conversationId}`);
     },
   });
   const remove = useMutation({
@@ -90,6 +97,9 @@ export default function AssistantPage() {
     },
   });
 
+  useEffect(() => {
+    if (id) created.current = null;
+  }, [id]);
   const messages = id ? detail.data?.messages ?? [] : [];
   useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [messages.length, pending]);
 
@@ -99,6 +109,8 @@ export default function AssistantPage() {
     if (content && !send.isPending) send.mutate(content);
   };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter while an input method is composing (Chinese, Japanese, Korean...) confirms the text, never sends (RG24).
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -115,7 +127,9 @@ export default function AssistantPage() {
       />
       {aiOff && (
         <div className="mb-4">
-          <Alert kind="info" title="AI is not connected yet">The assistant starts answering once the AI provider is connected. Your conversations are kept.</Alert>
+          <Alert kind="info" title={status.data?.enabled ? "AI is not available for your account yet" : "The assistant is switched off for now"}>
+            The assistant starts answering once it is switched on. Your conversations are kept.
+          </Alert>
         </div>
       )}
       <div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -140,7 +154,7 @@ export default function AssistantPage() {
           </ul>
         </nav>
         <Card className="flex min-h-[420px] flex-col p-0">
-          <div className="flex-1 space-y-4 overflow-y-auto p-5" aria-live="polite">
+          <div className="flex-1 space-y-4 overflow-y-auto p-5" role="log" aria-live="polite" aria-label="Conversation">
             {id && detail.isLoading && <Spinner />}
             {id && detail.error && <Alert kind="error">{errorMessage(detail.error)}</Alert>}
             {messages.length === 0 && !pending && !detail.isLoading && (
@@ -149,10 +163,11 @@ export default function AssistantPage() {
             {messages.map((m) => (
               <div key={m.id} className={m.role === "user" ? "ml-auto max-w-[85%] rounded-lg bg-slate-900 px-4 py-2 text-sm text-white" : "max-w-[90%] text-sm text-slate-800"}>
                 {m.role === "user" ? <p className="whitespace-pre-wrap">{m.content}</p> : <ReplyText content={m.content} citations={m.citations} />}
+                {m.role === "assistant" && m.model && <p className="mt-1 text-[11px] uppercase tracking-wide text-slate-400">AI-generated; check it before you rely on it</p>}
                 {m.citations.length > 0 && (
                   <ol className="mt-2 space-y-0.5 border-l-2 border-slate-200 pl-3 text-xs text-slate-600">
                     {m.citations.map((c) => (
-                      <li key={c.marker}><span className="font-semibold">{c.marker.slice(1)}.</span> <Link to={`/papers/${c.paper_id}`} className="hover:underline">{c.title}</Link>{c.year ? ` (${c.year})` : ""}</li>
+                      <li key={c.marker}><span className="font-semibold" aria-hidden>{c.marker.slice(1)}.</span> <Link to={`/papers/${c.paper_id}`} className="hover:underline">{c.title}</Link>{c.year ? ` (${c.year})` : ""}</li>
                     ))}
                   </ol>
                 )}

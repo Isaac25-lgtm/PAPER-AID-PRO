@@ -584,6 +584,7 @@ async def test_admin_maintenance_endpoint(client):
         "rate_buckets_purged",
         "jobs_reclaimed",
         "closures_completed",
+        "generation_jobs_recovered",
     }
 
 

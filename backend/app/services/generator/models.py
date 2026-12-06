@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.services.scholarly.models import Subject
+
 Level = Literal["BACHELORS", "PGD", "MASTERS", "PHD"]
 StudyType = Literal["QUANTITATIVE", "QUALITATIVE", "MIXED", "SECONDARY", "NON_EMPIRICAL"]
 QuestionsKind = Literal["QUESTIONS", "HYPOTHESES", "PROPOSITIONS"]
@@ -30,6 +32,8 @@ class ProposalInputs(BaseModel):
     study_area: str = Field(default="", max_length=200)
     population: str = Field(default="", max_length=200)
     study_type: StudyType | None = None  # None: not sure yet; the plan proposes one
+    # The broad field: which scholarly databases the evidence is searched in, with their subject filters (RG17).
+    subject: Subject = "all"
     notes: str = Field(default="", max_length=4000)  # concept summary, supervisor guidance, anything already decided
     # The student's own figures, entered as such: the only accepted source of a population size or a stated sample.
     population_size: int | None = Field(default=None, ge=1, le=100_000_000)
@@ -144,6 +148,6 @@ class SectionPlan(BaseModel):
     words: int
     table: bool = False
     objective: str = ""  # the specific objective an empirical-review section covers
-    # "objectives" or "questions": the approved statements are placed by code, word for word, after the writer's
-    # introduction (PAPER-AID: the student's own statements are never reworded by a model).
+    # "objectives", "specific_objectives" or "questions": the approved statements are placed by code, word for word,
+    # after the writer's introduction (`statements`; PAPER-AID: a model never rewords the student's statements).
     from_plan: str = ""

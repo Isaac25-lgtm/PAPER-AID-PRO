@@ -85,6 +85,10 @@ Each step keeps the existing suites green, adds its own tests, and changes nothi
 
 ## 6. Status (6 December 2026, branch `feature/research-generator`)
 
+**Audit (Codex, 6 December 2026).** 25 findings, all answered on `fix/research-generator-audit`: see
+[RESEARCH_GENERATOR_AUDIT_RESPONSE.md](RESEARCH_GENERATOR_AUDIT_RESPONSE.md). Both features are now off by default
+(`GENERATOR_ENABLED`, `ASSISTANT_ENABLED`), separately from the provider key.
+
 All six steps are built and tested; nothing is deployed. Without a DeepSeek key, every writing step and the
 assistant answer 503 `AI_NOT_CONFIGURED` and the pages say "AI is not connected yet". Proposals, editing and
 approving a plan, and the sample-size calculator work without AI.

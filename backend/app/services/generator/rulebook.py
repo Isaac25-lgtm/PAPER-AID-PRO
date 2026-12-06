@@ -1,8 +1,9 @@
 """Proposal rulebooks: versioned, structured rules from an institution's research manual, kept as data. Ported from
-PAPER-AID (`app/proposals/rulebook.py`). The packaged guide is the standard guide, based on Uganda Christian
-University's Academic Research Manual (revised April 2018): page bands per level, chapters and sections with word
-shares, objective counts, and the general rules. A project keeps the rulebook it was created with, so a later revision
-never changes a proposal already under way. Prompts receive only the rules they need, never the whole manual.
+PAPER-AID (`app/proposals/rulebook.py`). The packaged guide is Uganda Christian University's Academic Research Manual
+(revised April 2018), named as such wherever it is shown (audit RG17): page bands per level, chapters and sections
+with word shares, objective counts, and the general rules. A project keeps the rulebook it was created with, so a
+later revision never changes a proposal already under way. Prompts receive only the rules they need, never the
+whole manual.
 
 Institution guides read from an upload (PAPER-AID's profiles) are not ported yet."""
 
@@ -19,7 +20,8 @@ from app.services.generator.models import Level, ProposalPlan, SectionPlan
 
 RULEBOOKS = Path(__file__).parent / "rulebooks"
 DEFAULT = "ucu-2018-v2"
-STANDARD_LABEL = "Standard research guide"
+# PaperAid Pro formats references with its own CSL styles, which include APA 7th edition but not APA 6th.
+PRO_CITATION_STYLE = "apa"
 MAX_OBJECTIVES = 8  # a hard limit for the software; the manual's two to five is a recommendation
 
 
@@ -42,8 +44,23 @@ def summary(rulebook_id: str = DEFAULT) -> dict[str, Any]:
         _, high_requested = objective_range(rulebook_id, key, four=True)
         levels.append({"key": key, "label": level["label"], "pages": level["pages"], "objectives": [low, high],
                        "objectives_if_asked": high_requested})  # fmt: skip
-    return {"id": book["id"], "label": STANDARD_LABEL, "source": book["source"], "levels": levels,
-            "words_per_page": book["words_per_page"]}  # fmt: skip
+    return {"id": book["id"], "label": label(rulebook_id), "source": book["source"], "levels": levels,
+            "words_per_page": book["words_per_page"], "citation_note": citation_note(rulebook_id)}  # fmt: skip
+
+
+def label(rulebook_id: str) -> str:
+    """The guide as it is named to students: its institution and edition, never a generic "standard" guide."""
+    return str(load(rulebook_id)["source"])
+
+
+def citation_note(rulebook_id: str) -> str:
+    """How the guide's citation style relates to the one PaperAid formats chapters in (audit RG15)."""
+    book = load(rulebook_id)
+    default = book.get("default_citation", "")
+    if default == "APA6":
+        return ("The manual's appendix uses APA 6th edition; PaperAid formats references in APA 7th edition. Check "
+                "which edition your faculty expects; you can change a chapter's style in the editor.")  # fmt: skip
+    return ""
 
 
 def chapter_spec(rulebook_id: str, number: int) -> dict[str, Any]:
@@ -203,6 +220,9 @@ def plan_problems(rulebook_id: str, plan: ProposalPlan, level: str | None = None
         problems.append("The alignment table has a row for an objective that does not exist.")
     if len(rows) != len(plan.alignment):
         problems.append("The alignment table must have exactly one row per objective; remove duplicate rows.")
+    sample_problem = sampling.problems(plan.sample_size) if plan.sample_size.method != "NOT_APPLICABLE" else ""
+    if sample_problem:
+        problems.append(f"Sample size: {sample_problem}")
     if plan.questions_kind == "HYPOTHESES" and plan.study_type in ("QUALITATIVE", "NON_EMPIRICAL"):
         problems.append("Hypotheses are for studies with statistical testing; use research questions or propositions "
                         "for this study.")  # fmt: skip
@@ -225,7 +245,7 @@ def chapter_blockers(plan: ProposalPlan, number: int) -> list[str]:
     """Facts only the student can give, without which a chapter would have to invent them."""
     if number != 3 or plan.study_type == "NON_EMPIRICAL":
         return []
-    result = sampling.calculate(plan.sample_size)
+    result = sampling.assess(plan.sample_size)
     if sampling.needs_numbers(plan.study_type) and plan.sample_size.method in ("NOT_APPLICABLE", "SATURATION"):
         return ["Choose how the sample size will be determined (for example Yamane, Cochran, Krejcie and Morgan, or a "
                 "census)."]  # fmt: skip

@@ -7,7 +7,7 @@ import { Container } from "@/components/Layout";
 import { Alert, Badge, Button, Card, EmptyState, Input, Label, PageHeader, Select, Spinner, Textarea } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import { LEVEL_LABELS, STUDY_TYPES, type GeneratorStatus, type Level, type ProjectSummary, type ResearchProject, type StudyType } from "@/lib/generator";
+import { LEVEL_LABELS, STUDY_TYPES, SUBJECTS, type GeneratorStatus, type Level, type ProjectSummary, type ResearchProject, type StudyType, type Subject } from "@/lib/generator";
 
 const STATUS_LABEL: Record<ProjectSummary["plan_status"], string> = { none: "No plan yet", draft: "Plan to review", approved: "Plan approved" };
 
@@ -24,6 +24,7 @@ export default function GeneratorPage() {
   const [studyArea, setStudyArea] = useState("");
   const [population, setPopulation] = useState("");
   const [studyType, setStudyType] = useState<StudyType | "">("");
+  const [subject, setSubject] = useState<Subject>("all");
   const [populationSize, setPopulationSize] = useState("");
   const [populationSource, setPopulationSource] = useState("");
   const [four, setFour] = useState(false);
@@ -46,6 +47,7 @@ export default function GeneratorPage() {
           study_area: studyArea.trim(),
           population: population.trim(),
           study_type: studyType || null,
+          subject,
           notes: notes.trim(),
           population_size: populationSize ? Number(populationSize) : null,
           population_source: populationSource.trim(),
@@ -56,21 +58,25 @@ export default function GeneratorPage() {
     onSuccess: (project) => navigate(`/generator/${project.id}`),
   });
 
+  // A population figure is the student's own and needs its source (audit RG16).
+  const sourceMissing = populationSize !== "" && !populationSource.trim();
+  const ready = topic.trim().length >= 10 && !sourceMissing;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (topic.trim().length >= 10) create.mutate();
+    if (ready) create.mutate();
   };
+  const guideName = status.data?.guide.source || "your university's research guide";
 
   return (
     <Container>
       <PageHeader
         title="Proposal generator"
-        subtitle="PaperAid drafts a research proposal (Chapters One to Three) for a Bachelor's, Postgraduate Diploma, Master's or PhD study, following the standard research guide. You review and approve the plan before anything is written, and every citation comes from a source PaperAid has read."
+        subtitle={`PaperAid drafts a research proposal (Chapters One to Three) for a Bachelor's, Postgraduate Diploma, Master's or PhD study, following ${guideName}. You review and approve the plan before anything is written, and every citation comes from a source PaperAid has read.`}
       />
       {status.data && !status.data.ai && (
         <div className="mb-4">
-          <Alert kind="info" title="AI is not connected yet">
-            You can set up a proposal and use the sample-size calculator now. Generating the plan and the chapters starts once the AI provider is connected.
+          <Alert kind="info" title={status.data.enabled ? "AI is not available for your account yet" : "Writing is switched off for now"}>
+            You can set up a proposal and use the sample-size calculator now. Generating the plan and the chapters starts once it is switched on.
           </Alert>
         </div>
       )}
@@ -80,7 +86,7 @@ export default function GeneratorPage() {
           <form className="space-y-4" onSubmit={submit}>
             <div>
               <Label htmlFor="g-topic">Topic</Label>
-              <Textarea id="g-topic" rows={2} value={topic} maxLength={300} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Malaria vaccine uptake among caregivers in Mukono District" />
+              <Textarea id="g-topic" rows={2} value={topic} maxLength={300} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Mobile money use and the growth of small retail businesses in Gulu City" />
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
@@ -91,8 +97,9 @@ export default function GeneratorPage() {
                 </Select>
                 {guideLevel && (
                   <p className="mt-1 text-xs text-slate-500">
-                    {guideLevel.pages[0]} to {guideLevel.pages[1]} pages; {guideLevel.objectives[1]} specific objectives
-                    {level !== "PHD" ? ` (${guideLevel.objectives_if_asked} if you ask)` : ` (between ${guideLevel.objectives[0]} and ${guideLevel.objectives[1]})`}.
+                    {guideLevel.pages[0]} to {guideLevel.pages[1]} pages;{" "}
+                    {guideLevel.objectives[0] === guideLevel.objectives[1] ? guideLevel.objectives[0] : `${guideLevel.objectives[0]} to ${guideLevel.objectives[1]}`} specific objectives
+                    {level !== "PHD" ? ` (${guideLevel.objectives_if_asked} if you ask)` : ""}.
                   </p>
                 )}
               </div>
@@ -103,9 +110,16 @@ export default function GeneratorPage() {
                   {STUDY_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                 </Select>
               </div>
+              <div className="sm:col-span-2">
+                <Label htmlFor="g-subject">Field</Label>
+                <Select id="g-subject" value={subject} onChange={(e) => setSubject(e.target.value as Subject)}>
+                  {SUBJECTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                </Select>
+                <p className="mt-1 text-xs text-slate-500">Decides which scholarly databases PaperAid searches for evidence.</p>
+              </div>
               <div>
                 <Label htmlFor="g-programme">Programme</Label>
-                <Input id="g-programme" value={programme} maxLength={150} onChange={(e) => setProgramme(e.target.value)} placeholder="e.g. Master of Public Health" />
+                <Input id="g-programme" value={programme} maxLength={150} onChange={(e) => setProgramme(e.target.value)} placeholder="e.g. Master of Business Administration" />
               </div>
               <div>
                 <Label htmlFor="g-faculty">Faculty or school</Label>
@@ -113,11 +127,11 @@ export default function GeneratorPage() {
               </div>
               <div>
                 <Label htmlFor="g-area">Study area</Label>
-                <Input id="g-area" value={studyArea} maxLength={200} onChange={(e) => setStudyArea(e.target.value)} placeholder="e.g. Mukono District" />
+                <Input id="g-area" value={studyArea} maxLength={200} onChange={(e) => setStudyArea(e.target.value)} placeholder="e.g. Gulu City" />
               </div>
               <div>
                 <Label htmlFor="g-population">Study population</Label>
-                <Input id="g-population" value={population} maxLength={200} onChange={(e) => setPopulation(e.target.value)} placeholder="e.g. Caregivers of children under two" />
+                <Input id="g-population" value={population} maxLength={200} onChange={(e) => setPopulation(e.target.value)} placeholder="e.g. Owners of registered small retail shops" />
               </div>
               <div>
                 <Label htmlFor="g-size">Population size (your own figure, optional)</Label>
@@ -125,7 +139,8 @@ export default function GeneratorPage() {
               </div>
               <div>
                 <Label htmlFor="g-source">Where that figure comes from</Label>
-                <Input id="g-source" value={populationSource} maxLength={300} onChange={(e) => setPopulationSource(e.target.value)} placeholder="e.g. District register, 2026" />
+                <Input id="g-source" value={populationSource} maxLength={300} onChange={(e) => setPopulationSource(e.target.value)} placeholder="e.g. City trade licence register, 2026" aria-invalid={sourceMissing || undefined} aria-describedby={sourceMissing ? "g-source-hint" : undefined} />
+                {sourceMissing && <p id="g-source-hint" className="mt-1 text-xs text-rose-700">Say where your population figure comes from.</p>}
               </div>
             </div>
             {level !== "PHD" && (
@@ -148,7 +163,7 @@ export default function GeneratorPage() {
               </div>
             </details>
             {create.error && <Alert kind="error">{errorMessage(create.error)}</Alert>}
-            <Button type="submit" loading={create.isPending} disabled={topic.trim().length < 10}>
+            <Button type="submit" loading={create.isPending} disabled={!ready}>
               <Wand2 className="h-4 w-4" /> Create proposal
             </Button>
           </form>

@@ -23,6 +23,8 @@ def get_engine() -> AsyncEngine:
             pool_pre_ping=True,
             pool_recycle=1800,
             echo=settings.db_echo,
+            # Statement parameters (a student's text, a title page) never reach logs or error reports (audit RG21).
+            hide_parameters=True,
         )
         _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False, autoflush=False)
     return _engine

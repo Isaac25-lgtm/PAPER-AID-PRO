@@ -53,6 +53,9 @@ os.environ.update(
         # The AI cohort and the suggestions switch have their own tests; elsewhere AI features are open to testers.
         "AI_ACCESS": "everyone",
         "AI_AUTOCOMPLETE_ENABLED": "true",
+        # Off by default in deployments (audit RG25); their switches have their own tests.
+        "GENERATOR_ENABLED": "true",
+        "ASSISTANT_ENABLED": "true",
     }
 )
 

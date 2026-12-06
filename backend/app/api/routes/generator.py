@@ -1,8 +1,10 @@
 """The research proposal generator (research only: Bachelor's, PGD, Master's and PhD proposals, Chapters One to Three).
 
 Projects, plans and the sample-size calculator work without AI. Steps that write (the plan, a chapter, a revision) need
-the AI provider (DeepSeek) and the AI cohort: without them, 503 AI_NOT_CONFIGURED or 403 AI_NOT_ENABLED_FOR_ACCOUNT,
-never a stand-in. See docs/RESEARCH_GENERATOR_DESIGN.md."""
+the feature switch (GENERATOR_ENABLED, off by default, audit RG25), the AI provider (DeepSeek), the AI cohort and the
+generator's own queue: without them 503 AI_FEATURE_OFF / AI_NOT_CONFIGURED or 403 AI_NOT_ENABLED_FOR_ACCOUNT, never a
+stand-in. Admission is bounded per student and for the whole deployment (RG04, RG09): one active step per student, an
+hourly and a daily allowance, and a cap on steps running at once and per day. See docs/RESEARCH_GENERATOR_DESIGN.md."""
 
 from __future__ import annotations
 
@@ -13,29 +15,39 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DB, AppSettings
 from app.db.models import Document, GenerationJob, ResearchProject, User
-from app.errors import AINotConfigured, AINotEnabledForAccount, AppError, Conflict, NotFound, ValidationFailed
+from app.errors import (
+    AIFeatureOff,
+    AINotConfigured,
+    AINotEnabledForAccount,
+    AppError,
+    Conflict,
+    NotFound,
+    RateLimited,
+    ValidationFailed,
+)
 from app.security.auth import VerifiedUser, ai_allowed_for
 from app.security.rate_limit import enforce_rate_limit
 from app.services.ai.providers import llm_available
-from app.services.generator import decisions, jobs, rulebook, sampling
+from app.services.generator import decisions, jobs, pipeline, rulebook, sampling
 from app.services.generator.models import ProposalInputs, ProposalPlan, SampleSize, TitlePage
-from app.services.tasks import DispatchUncertain, enqueue_generation
+from app.services.tasks import DispatchUncertain, enqueue_generation, generation_queue_ready
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/generator", tags=["research generator"])
 
 FEATURE = "The research proposal generator"
-STALE_QUEUED = timedelta(minutes=40)  # a queued step no worker claimed within the task deadline never arrived
+BUSY = "PaperAid is already working on one of your proposals. Wait for it to finish."
 
 
 # ---------------------------------------------------------------------------------------------------- schemas
 class StatusOut(BaseModel):
-    ai: bool
+    ai: bool  # writing steps can run for this account
+    enabled: bool  # the feature switch (GENERATOR_ENABLED)
     guide: dict[str, Any]
 
 
@@ -51,6 +63,8 @@ class PlanIn(BaseModel):
 
 class ApproveIn(BaseModel):
     base_version: int
+    # The student read what the review raised and the standard settings PaperAid assumed (RG05, RG16).
+    acknowledged: bool = False
 
 
 class SampleIn(BaseModel):
@@ -78,6 +92,7 @@ class JobOut(BaseModel):
     stage: str
     error: str | None
     warnings: list[str]
+    result: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     finished_at: datetime | None
 
@@ -109,6 +124,8 @@ class ProjectOut(ProjectSummary):
     plan: dict[str, Any] | None
     plan_version: int
     plan_review: dict[str, Any]
+    guide_label: str
+    citation_note: str
     problems: list[str]
     advice: list[str]
     sample: SampleOut | None
@@ -119,13 +136,23 @@ class ProjectOut(ProjectSummary):
 
 # -------------------------------------------------------------------------------------------------- helpers
 async def _owned(db: DB, project_id: uuid.UUID, user: User, *, lock: bool = False) -> ResearchProject:
-    stmt = select(ResearchProject).where(ResearchProject.id == project_id)
+    stmt = select(ResearchProject).where(ResearchProject.id == project_id).execution_options(populate_existing=True)
     if lock:
         stmt = stmt.with_for_update()
     project = (await db.execute(stmt)).scalar_one_or_none()
     if project is None or project.user_id != user.id:
         raise NotFound("Proposal not found.")
     return project
+
+
+async def _chapter_document(db: DB, entry: dict[str, Any], user_id: uuid.UUID) -> uuid.UUID | None:
+    """The chapter's document if it still exists and is the student's own (RG12: never a link to another account's)."""
+    try:
+        document_id = uuid.UUID(str(entry.get("document_id")))
+    except ValueError:
+        return None
+    owner = (await db.execute(select(Document.user_id).where(Document.id == document_id))).scalar_one_or_none()
+    return document_id if owner == user_id else None
 
 
 async def _view(db: DB, project: ResearchProject) -> ProjectOut:
@@ -135,21 +162,19 @@ async def _view(db: DB, project: ResearchProject) -> ProjectOut:
     advice = rulebook.plan_advice(project.rulebook_id, plan) if plan else []
     sample = None
     if plan:
-        result = sampling.calculate(plan.sample_size)
+        result = sampling.assess(plan.sample_size)
         sample = SampleOut(size=result.size, steps=result.steps, missing=result.missing)
     chapters = []
     for number in (1, 2, 3):
         entry = (project.sections or {}).get(str(number)) or {}
-        document_id = uuid.UUID(entry["document_id"]) if entry.get("document_id") else None
-        if document_id is not None and await db.get(Document, document_id) is None:
-            document_id = None  # the student deleted the chapter's document
-        stamps = [(v["heading"], v.get("depends", {})) for v in (entry.get("sections") or {}).values()]
+        stored = pipeline.stored_sections(entry)
+        stamps = [(v.get("heading", ""), v.get("depends", {})) for v in stored.values() if isinstance(v, dict)]
         chapters.append(
             ChapterOut(
                 number=number,
                 title=rulebook.chapter_title(project.rulebook_id, number),
-                document_id=document_id,
-                written=bool(entry.get("sections")),
+                document_id=await _chapter_document(db, entry, project.user_id),
+                written=bool(stored),
                 blockers=rulebook.chapter_blockers(plan, number) if plan else [],
                 needs_review=decisions.stale(stamps, plan) if plan else [],
             )
@@ -176,6 +201,8 @@ async def _view(db: DB, project: ResearchProject) -> ProjectOut:
         plan=project.plan,
         plan_version=project.plan_version,
         plan_review=project.plan_review,
+        guide_label=rulebook.label(project.rulebook_id),
+        citation_note=rulebook.citation_note(project.rulebook_id),
         problems=problems,
         advice=advice,
         sample=sample,
@@ -190,21 +217,108 @@ def _check_version(project: ResearchProject, base_version: int) -> None:
         raise Conflict("The plan changed since you opened it. Reload to see the latest version.", code="PLAN_CHANGED")
 
 
+async def _refuse_while_running(db: DB, project: ResearchProject) -> None:
+    """The plan cannot change under a running step (RG13, RG19): the step would be refused at publication anyway."""
+    busy = (
+        await db.execute(
+            select(GenerationJob.id).where(
+                GenerationJob.project_id == project.id, GenerationJob.status.in_(jobs.ACTIVE)
+            )
+        )
+    ).first()
+    if busy:
+        raise Conflict("PaperAid is working on this proposal. Wait for it to finish, then edit.", code="STEP_RUNNING")
+
+
+def _synced_inputs(inputs: ProposalInputs, plan: ProposalPlan) -> ProposalInputs:
+    """The student's own figures live in the inputs; an edit of them in the plan updates the inputs, including
+    clearing one (RG16). A population figure is only accepted with its source."""
+    size = plan.sample_size
+    if size.population is not None and not size.population_source.strip():
+        raise ValidationFailed(
+            "Say where the population figure comes from (for example a register or a census, with its year)."
+        )
+    if (size.design_effect is not None or size.nonresponse_rate is not None) and not size.adjustment_source.strip():
+        raise ValidationFailed("Say where the design effect or the non-response rate comes from.")
+    return inputs.model_copy(
+        update={
+            "population_size": size.population,
+            "population_source": size.population_source.strip() if size.population is not None else "",
+            "design_effect": size.design_effect,
+            "nonresponse_rate": size.nonresponse_rate,
+            "sampling_adjustment_source": size.adjustment_source.strip()
+            if size.design_effect is not None or size.nonresponse_rate is not None
+            else "",
+        }
+    )
+
+
+async def _admit(db: DB, user: User, settings: AppSettings) -> None:
+    """Admission for a writing step: per student and for the whole deployment (RG04, RG09)."""
+    active = (
+        await db.execute(
+            select(func.count())
+            .select_from(GenerationJob)
+            .where(GenerationJob.user_id == user.id, GenerationJob.status.in_(jobs.ACTIVE))
+        )
+    ).scalar_one()
+    if active:
+        raise Conflict(BUSY, code="STEP_RUNNING")
+    running = (
+        await db.execute(select(func.count()).select_from(GenerationJob).where(GenerationJob.status.in_(jobs.ACTIVE)))
+    ).scalar_one()
+    if running >= settings.generation_max_active:
+        raise RateLimited("Many proposals are being written right now. Please try again in a few minutes.",
+                          retry_after=120)  # fmt: skip
+    today = (
+        await db.execute(
+            select(func.count())
+            .select_from(GenerationJob)
+            .where(GenerationJob.created_at >= datetime.now(UTC) - timedelta(days=1))
+        )
+    ).scalar_one()
+    if today >= settings.generation_max_per_day:
+        raise RateLimited("The proposal generator has reached today's limit. Please try again tomorrow.",
+                          retry_after=3600)  # fmt: skip
+    await enforce_rate_limit(
+        db,
+        key=f"generator:{user.id}",
+        limit=settings.rate_limit_generation_per_hour,
+        window_seconds=3600,
+        action="Writing steps",
+    )
+    await enforce_rate_limit(
+        db,
+        key=f"generator-day:{user.id}",
+        limit=settings.rate_limit_generation_per_day,
+        window_seconds=86400,
+        action="Writing steps today",
+    )
+
+
 # --------------------------------------------------------------------------------------------------- routes
 @router.get("/status", response_model=StatusOut)
-async def status(user: VerifiedUser) -> StatusOut:
+async def status(user: VerifiedUser, settings: AppSettings) -> StatusOut:
     """Whether writing steps can run for this account, and the guide's levels, page bands and objective counts."""
-    return StatusOut(ai=llm_available() and ai_allowed_for(user), guide=rulebook.summary())
+    enabled = settings.generator_enabled
+    return StatusOut(
+        ai=enabled and llm_available() and ai_allowed_for(user) and generation_queue_ready(),
+        enabled=enabled,
+        guide=rulebook.summary(),
+    )
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
 async def create_project(body: ProjectIn, db: DB, user: VerifiedUser) -> ProjectOut:
+    inputs = body.inputs
+    if inputs.population_size is not None and not inputs.population_source.strip():
+        raise ValidationFailed("Say where the population figure comes from.")
     project = ResearchProject(
         user_id=user.id,
-        title=body.inputs.topic[:300],
-        level=body.inputs.level,
+        title=inputs.topic[:300],
+        level=inputs.level,
         rulebook_id=rulebook.DEFAULT,
-        inputs=body.inputs.model_dump(),
+        inputs=inputs.model_dump(),
         title_page=body.title_page.model_dump(),
         plan=None,
         plan_status="none",
@@ -236,7 +350,8 @@ async def get_project(project_id: uuid.UUID, db: DB, user: VerifiedUser) -> Proj
 
 @router.delete("/projects/{project_id}", status_code=204)
 async def delete_project(project_id: uuid.UUID, db: DB, user: VerifiedUser) -> Response:
-    """Deletes the proposal, its plan, evidence and steps. Its chapter documents stay in Documents."""
+    """Deletes the proposal, its plan, evidence and steps. Its chapter documents stay in Documents. A running step
+    finds its job gone and stores nothing."""
     await _owned(db, project_id, user)
     await db.execute(
         delete(ResearchProject).where(ResearchProject.id == project_id, ResearchProject.user_id == user.id)
@@ -253,17 +368,10 @@ async def edit_plan(project_id: uuid.UUID, body: PlanIn, db: DB, user: VerifiedU
     if project.plan is None:
         raise Conflict("Generate a plan first.", code="NO_PLAN")
     _check_version(project, body.base_version)
+    await _refuse_while_running(db, project)
     inputs = ProposalInputs.model_validate(project.inputs)
     plan = body.plan
-    # Figures only the student gives stay the student's: the plan cannot introduce a population size of its own.
-    if plan.sample_size.population is not None and plan.sample_size.population != inputs.population_size:
-        inputs = inputs.model_copy(
-            update={
-                "population_size": plan.sample_size.population,
-                "population_source": plan.sample_size.population_source,
-            }
-        )
-        project.inputs = inputs.model_dump()
+    project.inputs = _synced_inputs(inputs, plan).model_dump()
     project.plan = plan.model_dump()
     project.plan_status = "draft"
     project.plan_version += 1
@@ -279,12 +387,19 @@ async def approve_plan(project_id: uuid.UUID, body: ApproveIn, db: DB, user: Ver
     if project.plan is None:
         raise Conflict("Generate a plan first.", code="NO_PLAN")
     _check_version(project, body.base_version)
+    await _refuse_while_running(db, project)
     inputs = ProposalInputs.model_validate(project.inputs)
     plan = ProposalPlan.model_validate(project.plan)
     problems = rulebook.plan_problems(project.rulebook_id, plan, inputs.level, inputs.four_objectives)
     if problems:
         raise ValidationFailed(
             "Fix the plan before approving it: " + " ".join(problems), details={"problems": problems}
+        )
+    raised = list((project.plan_review or {}).get("issues") or [])
+    if (raised or plan.sampling_assumed) and not body.acknowledged:
+        raise ValidationFailed(
+            "Confirm that you have checked the points PaperAid's review raised and the settings it assumed.",
+            details={"issues": raised, "assumed": plan.sampling_assumed},
         )
     project.plan_status = "approved"
     await db.commit()
@@ -296,16 +411,20 @@ async def approve_plan(project_id: uuid.UUID, body: ApproveIn, db: DB, user: Ver
 async def sample_size(project_id: uuid.UUID, body: SampleIn, db: DB, user: VerifiedUser) -> SampleOut:
     """The sample size from the student's own figures, calculated by code (no AI)."""
     await _owned(db, project_id, user)
-    result = sampling.calculate(body.sample_size)
+    result = sampling.assess(body.sample_size)
     return SampleOut(size=result.size, steps=result.steps, missing=result.missing)
 
 
 @router.post("/projects/{project_id}/jobs", response_model=JobOut, status_code=202)
 async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUser, settings: AppSettings) -> JobOut:
+    if not settings.generator_enabled:
+        raise AIFeatureOff(FEATURE)
     if not llm_available():
         raise AINotConfigured(FEATURE)
     if not ai_allowed_for(user):
         raise AINotEnabledForAccount()
+    if not generation_queue_ready():
+        raise AIFeatureOff(FEATURE)
     project = await _owned(db, project_id, user)
     if body.kind != "plan":
         if body.chapter is None:
@@ -316,24 +435,7 @@ async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUs
             raise ValidationFailed("Say what you would like changed.")
         if body.kind == "revise" and not ((project.sections or {}).get(str(body.chapter)) or {}).get("sections"):
             raise Conflict("Write this chapter before asking for changes.", code="CHAPTER_NOT_WRITTEN")
-    await enforce_rate_limit(
-        db,
-        key=f"generator:{user.id}",
-        limit=settings.rate_limit_generation_per_hour,
-        window_seconds=3600,
-        action="Writing steps",
-    )
-    # A queued step no worker ever claimed never arrived: close it so it cannot block the project forever.
-    await db.execute(
-        update(GenerationJob)
-        .where(
-            GenerationJob.project_id == project.id,
-            GenerationJob.status == "queued",
-            GenerationJob.attempt_token.is_(None),
-            GenerationJob.created_at < datetime.now(UTC) - STALE_QUEUED,
-        )
-        .values(status="failed", error="This step never started. Please try again.", finished_at=datetime.now(UTC))
-    )
+    await _admit(db, user, settings)
     job = GenerationJob(
         project_id=project.id,
         user_id=user.id,
@@ -341,6 +443,10 @@ async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUs
         chapter=body.chapter if body.kind != "plan" else None,
         request=body.request.strip() if body.kind == "revise" else "",
         status="queued",
+        queued_at=datetime.now(UTC),
+        base_plan_version=project.plan_version,
+        usage={},
+        result={},
     )
     db.add(job)
     try:
@@ -354,7 +460,7 @@ async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUs
     try:
         await enqueue_generation(job_id)
     except DispatchUncertain:
-        log.warning("generator.dispatch_uncertain", extra={"job_id": str(job_id)})
+        log.warning("generator.dispatch_uncertain", extra={"job_id": str(job_id)})  # recovery re-dispatches it
     except AppError as exc:
         await db.execute(
             update(GenerationJob)
@@ -362,9 +468,11 @@ async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUs
             .values(status="failed", error=exc.message, finished_at=datetime.now(UTC))
         )
         await db.commit()
-    db.expire_all()
-    fresh = await db.get(GenerationJob, job_id)
-    assert fresh is not None
+    fresh = (
+        await db.execute(
+            select(GenerationJob).where(GenerationJob.id == job_id).execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     return JobOut.model_validate(fresh)
 
 

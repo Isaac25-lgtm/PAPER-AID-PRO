@@ -1,6 +1,8 @@
 // Types for the research proposal generator (/api/v1/generator) and the AI assistant (/api/v1/assistant).
 // Mirrors backend/app/api/routes/generator.py and assistant.py.
 
+import type { Subject } from "@/lib/types";
+
 export type Level = "BACHELORS" | "PGD" | "MASTERS" | "PHD";
 export type StudyType = "QUANTITATIVE" | "QUALITATIVE" | "MIXED" | "SECONDARY" | "NON_EMPIRICAL";
 export type QuestionsKind = "QUESTIONS" | "HYPOTHESES" | "PROPOSITIONS";
@@ -34,8 +36,20 @@ export interface GuideLevel {
 
 export interface GeneratorStatus {
   ai: boolean;
-  guide: { id: string; label: string; source: string; levels: GuideLevel[]; words_per_page: number };
+  enabled: boolean;
+  guide: {
+    id: string;
+    label: string;
+    source: string;
+    levels: GuideLevel[];
+    words_per_page: number;
+    citation_note?: string;
+  };
 }
+
+// The broad field: which scholarly databases the evidence is searched in (audit RG17); the same list as search.
+export type { Subject } from "@/lib/types";
+export { SUBJECTS } from "@/lib/types";
 
 export interface ProposalInputs {
   topic: string;
@@ -45,10 +59,14 @@ export interface ProposalInputs {
   study_area: string;
   population: string;
   study_type: StudyType | null;
+  subject: Subject;
   notes: string;
   population_size: number | null;
   population_source: string;
   expected_participants: number | null;
+  design_effect: number | null;
+  nonresponse_rate: number | null;
+  sampling_adjustment_source: string;
   four_objectives: boolean;
 }
 
@@ -117,6 +135,8 @@ export interface GenerationJob {
   stage: string;
   error: string | null;
   warnings: string[];
+  // What the step produced: the chapter's document, or a separate copy when the student had edited the chapter.
+  result: { document_id?: string; chapter?: number; separate_copy?: boolean };
   created_at: string;
   finished_at: string | null;
 }
@@ -144,6 +164,8 @@ export interface ResearchProject extends ProjectSummary {
   plan: ProposalPlan | null;
   plan_version: number;
   plan_review: { approved?: boolean; issues?: string[] };
+  guide_label: string;
+  citation_note: string;
   problems: string[];
   advice: string[];
   sample: { size: number | null; steps: string; missing: string } | null;
@@ -172,6 +194,7 @@ export interface AssistantMessage {
   role: "user" | "assistant";
   content: string;
   citations: AssistantCitation[];
+  model?: string | null; // set on AI-written replies (labelled as AI-generated)
   created_at: string;
 }
 

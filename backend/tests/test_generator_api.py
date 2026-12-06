@@ -204,6 +204,9 @@ class GeneratorLLM:
             out.append({"key": s["key"], "paragraphs": [text], "table": table})
         return {"sections": out}
 
+    def verdicts(self, data):  # the support check: every cited sentence here is the abstract's own claim
+        return {"verdicts": [{"index": s["index"], "supported": True} for s in data["statements"]]}
+
     def grades(self, data):
         return {
             "sections": [
@@ -215,8 +218,8 @@ class GeneratorLLM:
 
 @pytest.fixture
 def scripted(monkeypatch):
-    async def search(query: str):
-        return list(WORKS)
+    async def search(query: str, subject: str):
+        return list(WORKS), [], 1
 
     monkeypatch.setattr(pipeline, "_search", search)
     llm = GeneratorLLM()
@@ -272,7 +275,7 @@ async def test_a_masters_proposal_from_plan_to_chapter_with_real_citations(clien
     assert early.status_code == 409 and early.json()["error"]["code"] == "PLAN_NOT_APPROVED"
     approved = await client.post(
         f"/api/v1/generator/projects/{project['id']}/plan/approve",
-        json={"base_version": view["plan_version"]},
+        json={"base_version": view["plan_version"], "acknowledged": True},
         headers=ALICE,
     )
     assert approved.status_code == 200 and approved.json()["plan_status"] == "approved"
@@ -314,7 +317,7 @@ async def test_ask_for_changes_revises_only_the_named_section_and_keeps_history(
     view = (await client.get(f"/api/v1/generator/projects/{project['id']}", headers=ALICE)).json()
     await client.post(
         f"/api/v1/generator/projects/{project['id']}/plan/approve",
-        json={"base_version": view["plan_version"]},
+        json={"base_version": view["plan_version"], "acknowledged": True},
         headers=ALICE,
     )
     await _run(client, project["id"], {"kind": "chapter", "chapter": 1})
@@ -345,7 +348,7 @@ async def test_editing_an_approved_plan_flags_the_sections_built_on_the_change(c
     view = (await client.get(f"/api/v1/generator/projects/{project['id']}", headers=ALICE)).json()
     await client.post(
         f"/api/v1/generator/projects/{project['id']}/plan/approve",
-        json={"base_version": view["plan_version"]},
+        json={"base_version": view["plan_version"], "acknowledged": True},
         headers=ALICE,
     )
     await _run(client, project["id"], {"kind": "chapter", "chapter": 1})
@@ -379,6 +382,12 @@ async def test_without_ai_or_outside_the_cohort_writing_steps_are_refused_and_no
     sample = await client.post(
         f"/api/v1/generator/projects/{project['id']}/sample-size",
         json={"sample_size": {"method": "KREJCIE_MORGAN", "population": 2400}},
+        headers=ALICE,
+    )
+    assert sample.json()["size"] is None and "comes from" in sample.json()["missing"]  # a figure needs its source
+    sample = await client.post(
+        f"/api/v1/generator/projects/{project['id']}/sample-size",
+        json={"sample_size": {"method": "KREJCIE_MORGAN", "population": 2400, "population_source": "Register, 2026"}},
         headers=ALICE,
     )
     assert sample.json()["size"] == 332

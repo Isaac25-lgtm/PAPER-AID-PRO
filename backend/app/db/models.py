@@ -507,9 +507,8 @@ class ResearchProject(Base):
     plan_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
     plan_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     plan_review: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # outcome, objections
-    # The document the chapters are written into (an ordinary document: the editor, citations, exports apply).
-    document_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"))
-    # Per written section: its chapter, heading and the decision hashes it was written from (staleness).
+    # Per chapter: its document (an ordinary document: the editor, citations and exports apply), the version
+    # PaperAid last wrote, and per section its heading, text, table and the decision hashes it was written from.
     sections: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _updated()
@@ -540,10 +539,19 @@ class GenerationJob(Base):
     attempt_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # The plan version the step was asked for: a step never publishes from, or over, a plan edited since (RG13).
+    base_plan_version: Mapped[int | None] = mapped_column(Integer)
+    # Model calls and tokens across every attempt (calls, prompt_tokens, completion_tokens, reasoning_tokens).
+    usage: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # What the step produced, e.g. {"document_id": ..., "separate_copy": true}.
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         Index("ix_generation_jobs_project", "project_id", "created_at"),
+        Index("ix_generation_jobs_user_status", "user_id", "status"),
+        Index("ix_generation_jobs_status_queued", "status", "queued_at"),
         Index(
             "uq_generation_jobs_active_project",
             "project_id",
@@ -562,7 +570,9 @@ class GenerationEvidence(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("research_projects.id", ondelete="CASCADE"), primary_key=True
     )
-    id: Mapped[str] = mapped_column(String(7), primary_key=True)
+    id: Mapped[str] = mapped_column(String(7), primary_key=True)  # the token writers cite (E + six hex digits)
+    # sha256 of the paper and the normalised passage: the same passage of the same work is one piece of evidence.
+    identity: Mapped[str] = mapped_column(String(64), nullable=False)
     paper_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("papers.id", ondelete="SET NULL"))
     chapter: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     need: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -571,6 +581,11 @@ class GenerationEvidence(Base):
     source: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # title, authors, year, doi
     usable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "identity", name="uq_generation_evidence_identity"),
+        Index("ix_generation_evidence_paper", "paper_id"),
+    )
 
 
 class AssistantConversation(Base):
@@ -581,6 +596,8 @@ class AssistantConversation(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
+    # Set while an answer is being written: one turn at a time per conversation (RG18).
+    pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _updated()
 
@@ -599,9 +616,20 @@ class AssistantMessage(Base):
     # For an assistant answer: the library papers it cited (ids), checked by the grounding rules.
     citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
     model: Mapped[str | None] = mapped_column(String(100))
+    # The browser's id for a question: sending it again never stores it twice (RG18).
+    client_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _created()
 
-    __table_args__ = (Index("ix_assistant_messages_conversation", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_assistant_messages_conversation", "conversation_id", "created_at"),
+        Index(
+            "uq_assistant_messages_client",
+            "conversation_id",
+            "client_id",
+            unique=True,
+            postgresql_where=text("client_id IS NOT NULL"),
+        ),
+    )
 
 
 # ------------------------------------------------------------------------------------------- operational

@@ -120,3 +120,107 @@ def test_the_deepseek_key_may_only_come_from_secret_manager():
     assert {"DEEPSEEK_API_KEY", "AI_REASONING_MODEL", "DEEPSEEK_THINKING"} <= checks.ALLOWED_SETTINGS
     assert checks.flag_problems("--update-env-vars=DEEPSEEK_API_KEY=plain-text-key")  # refused as a plain value
     assert not checks.flag_problems("--update-secrets=DEEPSEEK_API_KEY=deepseek-api-key:latest")
+
+
+# ------------------------------------------------------------------ audit RG09, RG10, RG11 (Codex, December 2026)
+@pytest.fixture
+def no_backoff(monkeypatch):
+    import asyncio
+
+    real = asyncio.sleep
+
+    async def instant(delay, *args, **kwargs):
+        await real(0)
+
+    monkeypatch.setattr(asyncio, "sleep", instant)
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 422])
+async def test_a_rejected_key_balance_or_request_fails_at_once_without_retrying(status):
+    from app.errors import AIUnavailable
+
+    llm = DeepSeekLLM("k", "", "low", thinking=True)
+    with respx.mock() as router:
+        route = router.post(URL).mock(return_value=httpx.Response(status, json={"error": {"message": "secret cause"}}))
+        with pytest.raises(AIUnavailable) as caught:
+            await llm.generate_text(system="s", prompt="p", max_tokens=10)
+    assert route.call_count == 1 and "secret cause" not in caught.value.message  # the cause is never shown
+
+
+async def test_busy_and_failing_provider_is_retried_twice_then_reported(no_backoff):
+    from app.errors import RateLimited
+
+    llm = DeepSeekLLM("k", "", "low", thinking=True)
+    with respx.mock() as router:
+        route = router.post(URL).mock(return_value=httpx.Response(429))
+        with pytest.raises(RateLimited):
+            await llm.generate_text(system="s", prompt="p", max_tokens=10)
+    assert route.call_count == 3
+    with respx.mock() as router:
+        route = router.post(URL).mock(side_effect=[httpx.Response(503), httpx.ConnectError("down"), reply("Fine.")])
+        assert (await llm.generate_text(system="s", prompt="p", max_tokens=10)).text == "Fine."
+    assert route.call_count == 3
+
+
+@pytest.mark.parametrize("finish", [None, "tool_calls", "weird"])
+async def test_an_unexpected_finish_is_never_accepted(finish):
+    llm = DeepSeekLLM("k", "", "low", thinking=True)
+    with respx.mock() as router:
+        router.post(URL).mock(return_value=reply("text", finish=finish))
+        with pytest.raises(AIOutputInvalid):
+            await llm.generate_text(system="s", prompt="p", max_tokens=10)
+
+
+async def test_a_json_answer_missing_a_field_is_not_filled_from_defaults():
+    class WithDefault(BaseModel):
+        title: str
+        notes: list[str] = []
+
+    llm = DeepSeekLLM("k", "", "low", thinking=True)
+    with respx.mock() as router:
+        route = router.post(URL).mock(return_value=reply(json.dumps({"title": "T"})))
+        with pytest.raises(AIOutputInvalid):
+            await llm.generate_json(system="s", prompt="p", schema=WithDefault, max_tokens=10)
+    assert route.call_count == 2  # asked once more, then discarded
+
+
+async def test_a_metered_step_records_usage_and_stops_at_its_deadline():
+    import time
+
+    from app.errors import BudgetExceeded
+    from app.services.ai.providers import Meter, metering
+
+    llm = DeepSeekLLM("k", "", "low", thinking=True)
+    answer = httpx.Response(
+        200,
+        json={
+            "model": "deepseek-flash",
+            "choices": [{"finish_reason": "stop", "message": {"content": "Hi."}}],
+            "usage": {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "completion_tokens_details": {"reasoning_tokens": 3},
+            },
+        },
+    )
+    meter = Meter(max_calls=5, deadline=time.monotonic() + 60)
+    with metering(meter), respx.mock() as router:
+        router.post(URL).mock(return_value=answer)
+        await llm.generate_text(system="s", prompt="p", max_tokens=10)
+    assert meter.usage() == {
+        "calls": 0,
+        "http_calls": 1,
+        "prompt_tokens": 11,
+        "completion_tokens": 7,
+        "reasoning_tokens": 3,
+    }
+    late = Meter(deadline=time.monotonic() - 1)
+    with metering(late), respx.mock(assert_all_called=False) as router:
+        route = router.post(URL).mock(return_value=answer)
+        with pytest.raises(BudgetExceeded):
+            await llm.generate_text(system="s", prompt="p", max_tokens=10)
+    assert route.call_count == 0
+    capped = Meter(max_calls=1)
+    capped.admit()
+    with pytest.raises(BudgetExceeded):
+        capped.admit()

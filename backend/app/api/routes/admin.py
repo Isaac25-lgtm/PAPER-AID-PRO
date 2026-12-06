@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, Query, Response
 from sqlalchemy import func, select
 
 from app.api.deps import DB, AppSettings
+from app.config import get_settings
 from app.db.models import (
     AuditEvent,
     Document,
@@ -170,7 +171,9 @@ async def run_job(body: dict[str, str], authorization: Annotated[str | None, Hea
 async def run_generation(body: dict[str, str], authorization: Annotated[str | None, Header()] = None) -> Response:
     """Cloud Tasks delivery endpoint for research generator steps (OIDC-authenticated like run-job). 503 asks Cloud
     Tasks to deliver again; the worker caps its own attempts."""
-    await asyncio.to_thread(verify_task_request, authorization)
+    settings = get_settings()
+    audience = settings.tasks_generation_target_url or settings.tasks_target_url
+    await asyncio.to_thread(verify_task_request, authorization, audience)
     try:
         job_id = uuid.UUID(body.get("job_id", ""))
     except ValueError as exc:

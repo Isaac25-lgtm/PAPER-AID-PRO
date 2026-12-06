@@ -21,14 +21,22 @@ TYPED_CITATION = re.compile(
     r"\([A-Z][^()]{0,80}?,\s*(?:19|20)\d{2}[a-z]?(?:,\s*p+\.\s*\d+)?\)|\b[A-Z][A-Za-z'’-]+(?:\s+et\s+al\.)?\s+\((?:19|20)\d{2}[a-z]?\)"
 )
 FIGURE = re.compile(r"(?<![\w.])[-+−]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|(?<![\w.])[-+−]?\d+(?:\.\d+)?%?")
-PAST_TENSE = re.compile(
+# The proposal's own study described as done: wrong in every chapter of a proposal.
+PAST_SELF = re.compile(
     r"\b(?:this|the present|the current|the proposed) (?:study|research) "
-    r"(?:was|were|found|used|employed|collected|showed|revealed|established|adopted)\b"
-    r"|\bdata (?:was|were) (?:collected|analysed|analyzed|gathered|obtained|coded|entered)\b"
+    r"(?:was|were|found|used|employed|collected|showed|revealed|established|adopted)\b",
+    re.I,
+)
+# Methods in the past tense: wrong where the planned study is described, right when a review reports earlier studies.
+PAST_METHOD = re.compile(
+    r"\bdata (?:was|were) (?:collected|analysed|analyzed|gathered|obtained|coded|entered)\b"
     r"|\b(?:respondents|participants|interviewees) were (?:selected|sampled|interviewed|recruited|asked)\b"
     r"|\bthe researcher (?:used|collected|administered|obtained|sought|selected|interviewed)\b",
     re.I,
 )
+# A quotation of four words or more: it must be the cited source's own words.
+QUOTATION = re.compile(r"[\"“]([^\"“”]{12,400})[\"”]")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9⟦\"“(])")
 # "Section 1.9", "Table 3.2", "Chapter 2": numbers that point inside the document, not statistics.
 REFERENCE = re.compile(
     r"\b(?:sections?|sub-?sections?|chapters?|tables?|figures?|appendix|appendices|annex(?:es)?|equations?|objectives?|"
@@ -137,12 +145,24 @@ def _percent(text: str) -> str:
     return _PER_CENT.sub("%", text)
 
 
-def figure_problems(paragraph: str, library: Mapping[str, Evidence], allowed_text: str) -> list[str]:
-    """Figures must come from the evidence cited in the same paragraph, or from the student's own inputs and plan
-    (`allowed_text`), and in the same unit ("12 days" never licenses "12 months")."""
+NOT_IN_SOURCES = "is not in the evidence cited in this paragraph or in your own figures."
+
+
+def figure_problems(
+    paragraph: str,
+    library: Mapping[str, Evidence],
+    allowed_text: str,
+    *,
+    context: str | None = None,
+    missing_note: str = NOT_IN_SOURCES,
+) -> list[str]:
+    """Figures must come from the source's own words in the evidence cited in the same paragraph (`context`, default
+    the paragraph itself), or from the student's own figures and the calculated sample (`allowed_text`), and in the
+    same unit ("12 days" never licenses "12 months"). A model's statement about a source is never a source of
+    figures: only its passage is (audit RG05)."""
     paragraph, allowed_text = _percent(paragraph), _percent(allowed_text)
-    cited = [library[i] for i in cited_ids(paragraph) if i in library]
-    sources = _percent(" ".join([allowed_text, *(f"{item.passage} {item.statement}" for item in cited)]))
+    cited = [library[i] for i in cited_ids(context if context is not None else paragraph) if i in library]
+    sources = _percent(" ".join([allowed_text, *(item.passage for item in cited)]))
     quantities = {_quantity_key(f.replace(",", "")) for f in FIGURE.findall(sources)}
     known_units = _figure_units(sources)
     text = REFERENCE.sub(" ", ANY_TOKEN.sub(" ", paragraph))
@@ -154,7 +174,7 @@ def figure_problems(paragraph: str, library: Mapping[str, Evidence], allowed_tex
             continue  # a year or a small count, written bare
         if key not in quantities:
             shown = f"{figure} {unit}".strip()
-            problems.append(f"The figure {shown} is not in the evidence cited in this paragraph or in the plan.")
+            problems.append(f"The figure {shown} {missing_note}")
             continue
         explicit = known_units.get(key, set()) - {""}
         if unit and explicit and unit not in explicit:
@@ -164,11 +184,27 @@ def figure_problems(paragraph: str, library: Mapping[str, Evidence], allowed_tex
     return list(dict.fromkeys(problems))
 
 
-def tense_problems(text: str) -> list[str]:
-    return [
-        f"'{m.group(0)}' describes the planned study as already done; use the future tense."
-        for m in PAST_TENSE.finditer(text)
-    ]
+def tense_problems(text: str, *, planned_study: bool = True) -> list[str]:
+    """The study described as done. `planned_study`: the passage describes what the study will do, so past-tense
+    methods are wrong too; elsewhere only the study's own findings in the past tense are."""
+    found = [*PAST_SELF.finditer(text), *(PAST_METHOD.finditer(text) if planned_study else [])]
+    return [f"'{m.group(0)}' describes the planned study as already done; use the future tense." for m in found]
+
+
+def quote_problems(paragraph: str, library: Mapping[str, Evidence], *, context: str | None = None) -> list[str]:
+    """A quotation must be copied from the passage of evidence cited with it (PAPER-AID's quotation check)."""
+    cited = [library[i] for i in cited_ids(context if context is not None else paragraph) if i in library]
+    sources = " ".join(_squash(item.passage) for item in cited)
+    problems = []
+    for match in QUOTATION.finditer(ANY_TOKEN.sub(" ", paragraph)):
+        quoted = match.group(1)
+        if len(quoted.split()) >= 4 and _squash(quoted) not in sources:
+            problems.append(f'The quotation "{quoted[:60]}" is not the cited source\'s own words.')
+    return problems
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^\w%]+", " ", text).strip().casefold()
 
 
 def gap_problems(text: str) -> list[str]:
@@ -182,20 +218,59 @@ def gap_problems(text: str) -> list[str]:
     return problems
 
 
+def paragraph_problems(
+    text: str, library: Mapping[str, Evidence], allowed_text: str, *, planned_study: bool, context: str | None = None
+) -> list[str]:
+    """Every code problem in a paragraph (or one of its sentences, with the paragraph as `context` for citations)."""
+    return [
+        *citation_problems(text, set(library)),
+        *figure_problems(text, library, allowed_text, context=context),
+        *quote_problems(text, library, context=context),
+        *gap_problems(text),
+        *tense_problems(text, planned_study=planned_study),
+    ]
+
+
 def section_problems(
     paragraphs: list[str], library: Mapping[str, Evidence], allowed_text: str, *, planned_study: bool
 ) -> list[str]:
     """Every code problem in a section, in paragraph order. `planned_study`: the section describes what the study
-    will do (Chapter Three, and the plan-owned parts of Chapter One), so the future-tense rule applies."""
-    usable = set(library)
+    will do (Chapter Three, and the planning parts of Chapter One), so past-tense methods are problems too."""
     problems: list[str] = []
     for paragraph in paragraphs:
-        problems += citation_problems(paragraph, usable)
-        problems += figure_problems(paragraph, library, allowed_text)
-        problems += gap_problems(paragraph)
-        if planned_study:
-            problems += tense_problems(paragraph)
+        problems += paragraph_problems(paragraph, library, allowed_text, planned_study=planned_study)
     return list(dict.fromkeys(problems))
+
+
+def table_problems(
+    caption: str, rows: list[list[str]], library: Mapping[str, Evidence], allowed_text: str
+) -> list[str]:
+    """A table's caption and cells follow the same rules as prose (audit RG05): no untraceable figure, citation or
+    absolute gap. Tables carry no citations, so their figures must be the student's own or the calculated sample."""
+    problems: list[str] = []
+    for text in [caption, *(cell for row in rows for cell in row)]:
+        if text.strip():
+            problems += [*citation_problems(text, set(library)), *figure_problems(text, library, allowed_text)]
+            problems += gap_problems(text)
+    return [f"In the table: {p}" for p in dict.fromkeys(problems)]
+
+
+def sentences(paragraph: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(paragraph.strip()) if s.strip()]
+
+
+def without_failing_sentences(
+    paragraph: str, library: Mapping[str, Evidence], allowed_text: str, *, planned_study: bool
+) -> tuple[str, int]:
+    """Last resort after every repair (audit RG05): the sentences that still break a code rule are removed, the rest
+    of the paragraph is kept. Returns the paragraph and how many sentences were removed."""
+    kept, removed = [], 0
+    for sentence in sentences(paragraph):
+        if paragraph_problems(sentence, library, allowed_text, planned_study=planned_study, context=paragraph):
+            removed += 1
+            continue
+        kept.append(sentence)
+    return " ".join(kept), removed
 
 
 def strip_untraceable(paragraph: str, usable: set[str]) -> str:

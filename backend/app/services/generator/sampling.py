@@ -134,3 +134,47 @@ def _base(s: SampleSize) -> SampleResult:
 def needs_numbers(study_type: str) -> bool:
     """Quantitative and mixed studies need a sample size calculation or a census."""
     return study_type in ("QUANTITATIVE", "MIXED")
+
+
+# --------------------------------------------------------------------------- checks before calculating (Pro, RG16)
+MARGIN_RANGE = (0.01, 0.2)  # 1% to 20%: outside it a formula gives a number no committee would accept
+PROPORTION_RANGE = (0.01, 0.99)
+USES_MARGIN = ("YAMANE", "COCHRAN", "KREJCIE_MORGAN")
+
+
+def assumptions(s: SampleSize) -> list[str]:
+    """The settings a formula relies on, in words: the student confirms them before the plan is approved."""
+    if s.method == "YAMANE":
+        return [f"a {_pct(s.margin)} margin of error"]
+    if s.method in ("COCHRAN", "KREJCIE_MORGAN"):
+        return [
+            f"a {_pct(s.margin)} margin of error",
+            f"{s.confidence}% confidence",
+            f"an expected proportion of {s.proportion:g}",
+        ]
+    return []
+
+
+def problems(s: SampleSize) -> str:
+    """What makes the student's figures unusable before any formula runs: out-of-range settings, a figure without its
+    source, or a stated number without its reason. Empty when they can be calculated."""
+    if s.method in USES_MARGIN:
+        low, high = MARGIN_RANGE
+        if not low <= s.margin <= high:
+            return f"Choose a margin of error between {_pct(low)} and {_pct(high)}."
+        low, high = PROPORTION_RANGE
+        if not low <= s.proportion <= high:
+            return f"Choose an expected proportion between {low:g} and {high:g}."
+    if s.population is not None and not s.population_source.strip():
+        return "Say where the population figure comes from (for example a register or a census, with its year)."
+    if s.method in ("SATURATION", "AUTHOR_STATED") and s.stated is not None and not s.rationale.strip():
+        return "Say why that number of participants is enough."
+    return ""
+
+
+def assess(s: SampleSize) -> SampleResult:
+    """`calculate`, after `problems`: the only entry point the API, the rulebook and the writer use."""
+    problem = problems(s)
+    if problem:
+        return SampleResult(None, "", "", missing=problem)
+    return calculate(s)

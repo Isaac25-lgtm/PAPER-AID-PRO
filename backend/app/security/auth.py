@@ -262,6 +262,19 @@ def ai_allowed_for(user: User | None) -> bool:
     return user.email.lower() in settings.ai_pilot_email_set
 
 
+def may_use_ai(user: User) -> bool:
+    """Everything a signed-in request to an AI feature is checked for, for work that runs later without a request
+    (the proposal generator's worker re-checks it at every stage, audit RG07): an active, invited, verified account
+    that has accepted the current notices and is in the AI cohort."""
+    return (
+        user.is_active
+        and _is_invited(user)
+        and _is_verified(user)
+        and _has_current_consent(user)
+        and ai_allowed_for(user)
+    )
+
+
 async def get_ai_user(user: Annotated[User, Depends(get_verified_user)]) -> User:
     if not ai_allowed_for(user):
         raise AINotEnabledForAccount()

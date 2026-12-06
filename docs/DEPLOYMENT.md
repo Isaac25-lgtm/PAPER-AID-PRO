@@ -200,6 +200,25 @@ off until the key is added. **Before switching it on:**
    allowlisted flags, so set it once on the service (later deploys keep it), staging first:
    `gcloud run services update paperaid-api-staging --project <staging project> --region europe-west4 --timeout=1800`.
 3. **Spending cap** on the DeepSeek account, and keep `AI_ACCESS=pilot` with a short `AI_PILOT_EMAILS` list.
+4. **The generator's own queue (audit RG04).** On Cloud Tasks, generator steps are refused until
+   `TASKS_GENERATION_QUEUE` names a queue of their own, so they never hold up paper processing. Optionally
+   `TASKS_GENERATION_TARGET_URL` points them at a separate worker service, which is also the OIDC audience the
+   internal endpoint checks. Creating either is a billing action: the owner approves it first.
+5. **Feature switches (audit RG25).** A key alone switches nothing on: `GENERATOR_ENABLED=true` and
+   `ASSISTANT_ENABLED=true` turn the generator and the assistant on, separately.
+
+Limits, all allowlisted for `EXTRA_DEPLOY_FLAGS`:
+- per person: `RATE_LIMIT_GENERATION_PER_HOUR` (6), `RATE_LIMIT_GENERATION_PER_DAY` (20) and
+  `RATE_LIMIT_ASSISTANT_PER_MIN` (6);
+- per deployment: `GENERATION_MAX_ACTIVE` (4 steps at once) and `GENERATION_MAX_PER_DAY` (200);
+- DeepSeek connections: `DEEPSEEK_MAX_CONCURRENCY` (8).
+
+Each step also has a ceiling on model calls (plan 30, chapter 40, revision 16) and a 24-minute deadline per attempt.
+Its usage is recorded on the job. Stuck steps are recovered or closed by scheduled maintenance every 15 minutes.
+
+**The release window (audit RG08).** Between the migration and promotion, the old revision's `/ready` reports 503,
+because the schema is ahead of its code; `/health` stays 200. Expect the uptime check to alert for those minutes. The
+migration waits at most 5 s for a table lock and otherwise fails without changing anything: run the release again.
 
 ```bash
 printf '%s' "sk-..." | gcloud secrets create deepseek-api-key --data-file=- --project <project>
@@ -209,8 +228,8 @@ EXTRA_DEPLOY_FLAGS="--update-secrets=DEEPSEEK_API_KEY=deepseek-api-key:latest --
 
 `AI_MODEL` is the everyday model (default `deepseek-flash`); `AI_REASONING_MODEL`, when set, does planning and review.
 `DEEPSEEK_THINKING=true` (default) turns on DeepSeek's thinking mode; its reasoning text is never shown or stored.
-Writing steps are limited by `RATE_LIMIT_GENERATION_PER_HOUR` (default 20 per person). DeepSeek has no embeddings,
-so passage search stays keyword-based unless an embedding provider is configured separately.
+DeepSeek has no embeddings, so passage search stays keyword-based unless an embedding provider is configured
+separately.
 
 ## Turning on web search for Deep research (optional)
 
