@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AssistantConversation, AssistantMessage, LibraryItem, Paper, User
@@ -35,7 +36,7 @@ from app.services.ai.grounding import (
 )
 from app.services.ai.providers import get_llm
 from app.services.fuzzy import words_of
-from app.services.generator.checks import TYPED_CITATION, sentences
+from app.services.generator.checks import TYPED_CITATION, reports_research, sentences
 
 FEATURE = "The AI assistant"
 HISTORY_TURNS = 12  # earlier messages sent with each question
@@ -45,13 +46,6 @@ ABSTRACT_CHARS = 1500
 PENDING_FOR = timedelta(minutes=5)  # an answer still pending after this is treated as abandoned
 MARKER = re.compile(r"\[E(\d{1,2})\]")
 DOI = re.compile(r"\b10\.\d{4,9}/\S+", re.I)
-# A sentence reporting what research found: a finding is only ever a checked claim (RG06).
-FINDING = re.compile(
-    r"\b(?:stud(?:y|ies)|research(?:ers)?|evidence|trials?|surveys?|reviews?|meta-analys[ie]s|literature|authors?|"
-    r"scholars?|data)\b[^.?!]{0,80}?\b(?:found|finds?|show(?:s|ed|n)?|report(?:s|ed)?|demonstrat\w*|reveal\w*|"
-    r"indicat\w*|suggest(?:s|ed)?|conclud\w*|confirm\w*|establish\w*)\b",
-    re.I,
-)
 NOT_COVERED = (
     "Your library does not have papers that answer this, so I have not described what research found. Use Find "
     "papers or Deep research to look for sources, save the useful ones to your library, and ask again."
@@ -117,8 +111,9 @@ async def relevant_papers(db: AsyncSession, user: User, question: str) -> list[E
 
 
 def clean_advice(paragraphs: list[str]) -> tuple[list[str], int]:
-    """The advice part, without any sentence that reports a finding or cites anything (RG06). Returns the kept
-    paragraphs and how many sentences were removed."""
+    """The advice part, without any sentence that reports a finding, asserts an empirical effect or comparison, or
+    cites anything (RG06, re-audit S06): advice is procedural; anything that depends on evidence must come as a
+    checked claim. Returns the kept paragraphs and how many sentences were removed."""
     kept, removed = [], 0
     for paragraph in paragraphs:
         out = []
@@ -127,7 +122,7 @@ def clean_advice(paragraphs: list[str]) -> tuple[list[str], int]:
                 MARKER.search(sentence)
                 or TYPED_CITATION.search(sentence)
                 or DOI.search(sentence)
-                or FINDING.search(sentence)
+                or reports_research(sentence)
             ):
                 removed += 1
                 continue
@@ -161,28 +156,24 @@ async def locked(db: AsyncSession, conversation_id: uuid.UUID) -> AssistantConve
     ).scalar_one_or_none()
 
 
-async def _answer_to(db: AsyncSession, question: AssistantMessage) -> AssistantMessage | None:
-    """The reply stored for a question: the first assistant message after it."""
+async def _answer_to(db: AsyncSession, question_id: uuid.UUID) -> AssistantMessage | None:
+    """The answer stored for a question, by its link (re-audit S10: never by position or time)."""
     return (
-        await db.execute(
-            select(AssistantMessage)
-            .where(
-                AssistantMessage.conversation_id == question.conversation_id,
-                AssistantMessage.role == "assistant",
-                AssistantMessage.created_at >= question.created_at,
-            )
-            .order_by(AssistantMessage.created_at, AssistantMessage.id)
-            .limit(1)
-        )
+        await db.execute(select(AssistantMessage).where(AssistantMessage.reply_to == question_id))
     ).scalar_one_or_none()
 
 
 @dataclass
 class Asked:
-    """A question accepted for an answer, or a repeat of one already answered (`answered`)."""
+    """A question accepted for an answer, with the token of this turn; or a repeat of one already answered."""
 
     question: AssistantMessage
+    token: uuid.UUID | None = None
     answered: AssistantMessage | None = None
+
+
+def _busy(conversation: AssistantConversation, now: datetime) -> bool:
+    return conversation.pending_since is not None and now - conversation.pending_since < PENDING_FOR
 
 
 async def accept(
@@ -201,41 +192,45 @@ async def accept(
             )
         ).scalar_one_or_none()
         if earlier is not None:
-            answered = await _answer_to(db, earlier)
+            answered = await _answer_to(db, earlier.id)
             if answered is not None:
                 await db.commit()
-                return Asked(earlier, answered)
-            if conversation.pending_since is not None and now - conversation.pending_since < PENDING_FOR:
+                return Asked(earlier, answered=answered)
+            if _busy(conversation, now):
                 raise Conflict("Still answering your last message.", code="ASSISTANT_BUSY")
-            conversation.pending_since = now
+            token = uuid.uuid4()
+            conversation.pending_since, conversation.pending_token = now, token
             await db.commit()
-            return Asked(earlier)
-    if conversation.pending_since is not None and now - conversation.pending_since < PENDING_FOR:
+            return Asked(earlier, token)
+    if _busy(conversation, now):
         raise Conflict("Still answering your last message. Wait for the answer, then send the next one.",
                        code="ASSISTANT_BUSY")  # fmt: skip
     question = AssistantMessage(conversation_id=conversation.id, role="user", content=content, client_id=client_id)
     db.add(question)
     if conversation.title == "New conversation":
         conversation.title = content.splitlines()[0][:80] or conversation.title
-    conversation.pending_since = now
+    token = uuid.uuid4()
+    conversation.pending_since, conversation.pending_token = now, token
     conversation.updated_at = now
     await db.commit()  # the question is kept even if the model fails; no connection is held while it works
-    return Asked(question)
+    return Asked(question, token)
 
 
-async def release(db: AsyncSession, conversation_id: uuid.UUID) -> None:
-    """The answer failed: the conversation takes new questions again."""
+async def release(db: AsyncSession, conversation_id: uuid.UUID, token: uuid.UUID | None) -> None:
+    """The answer failed: the conversation takes new questions again, unless a newer turn holds it (S10)."""
     await db.rollback()
     conversation = await locked(db, conversation_id)
-    if conversation is not None:
-        conversation.pending_since = None
+    if conversation is not None and conversation.pending_token == token:
+        conversation.pending_since, conversation.pending_token = None, None
     await db.commit()
 
 
 async def reply(
-    db: AsyncSession, user: User, conversation_id: uuid.UUID, question: AssistantMessage
+    db: AsyncSession, user: User, conversation_id: uuid.UUID, question: AssistantMessage, token: uuid.UUID | None
 ) -> AssistantMessage:
-    """Answer one accepted question and store the answer (the conversation must have been `accept`ed)."""
+    """Answer one accepted question and store the answer, linked to its question (the conversation must have been
+    `accept`ed; `token` is that turn's). A late answer never clears a newer turn's marker (re-audit S10)."""
+    question_id = question.id
     earlier = (
         await db.execute(
             select(AssistantMessage)
@@ -289,6 +284,7 @@ async def reply(
     used = list(dict.fromkeys(k for claim in kept for k in claim.evidence_ids))
     message = AssistantMessage(
         conversation_id=conversation_id,
+        reply_to=question_id,
         role="assistant",
         content="\n\n".join(p for p in parts if p.strip()) or EMPTY,
         citations=[
@@ -302,11 +298,23 @@ async def reply(
         ],
         model=model,
     )
-    db.add(message)
     conversation = await locked(db, conversation_id)
+    stored = await _answer_to(db, question_id)
+    if stored is not None:  # another attempt answered this question first: one answer per question
+        await db.commit()
+        return stored
+    db.add(message)
     if conversation is not None:
-        conversation.pending_since = None
+        if conversation.pending_token == token:
+            conversation.pending_since, conversation.pending_token = None, None
         conversation.updated_at = datetime.now(UTC)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:  # uq_assistant_messages_reply_to: answered concurrently
+        await db.rollback()
+        existing = await _answer_to(db, question_id)
+        if existing is None:
+            raise
+        return existing
     await db.refresh(message)
     return message

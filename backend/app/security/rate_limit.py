@@ -26,9 +26,17 @@ _UPSERT = text(
 )
 
 
+# Buckets are purged PURGE_AFTER seconds after their window starts, so no window may be longer: a longer allowance
+# would be erased while it still applies (re-audit S03). Longer allowances use a durable ledger instead.
+PURGE_AFTER = 7200
+MAX_WINDOW_SECONDS = 3600
+
+
 async def enforce_rate_limit(
     db: AsyncSession, *, key: str, limit: int, window_seconds: int, action: str = "this action"
 ) -> None:
+    if not 0 < window_seconds <= MAX_WINDOW_SECONDS:
+        raise ValueError(f"Rate-limit windows are at most {MAX_WINDOW_SECONDS} s; use a durable ledger instead.")
     now = datetime.now(UTC)
     epoch = int(now.timestamp())
     window_start_epoch = epoch - (epoch % window_seconds)
@@ -43,7 +51,7 @@ async def enforce_rate_limit(
         )
 
 
-async def purge_expired_buckets(db: AsyncSession, older_than_seconds: int = 7200) -> int:
+async def purge_expired_buckets(db: AsyncSession, older_than_seconds: int = PURGE_AFTER) -> int:
     cutoff = datetime.fromtimestamp(datetime.now(UTC).timestamp() - older_than_seconds, UTC)
     result = await db.execute(delete(RateLimitBucket).where(RateLimitBucket.window_start < cutoff))
     await db.commit()

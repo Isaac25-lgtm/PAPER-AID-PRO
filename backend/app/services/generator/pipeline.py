@@ -28,7 +28,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -57,6 +59,7 @@ FINDINGS_PER_NEED = 3
 EVIDENCE_PER_SECTION = 10  # the most evidence any one section prompt carries (RG09)
 PASSAGE_CHARS = 700  # what the model sees of a passage, and what its figures are checked against
 SUPPORT_BATCH = 30  # cited sentences judged per support call
+NOT_APPROVED = "PaperAid's independent review did not approve this plan. Read it carefully before you approve it."
 SHORT_CHAPTER = 0.6  # a chapter under this share of its target length is reported (RG15)
 FEATURE = "The research proposal generator"
 CHAPTER_WORDS = {1: "One", 2: "Two", 3: "Three"}
@@ -69,6 +72,28 @@ AI_NOTE = (
 )
 
 Stage = Callable[[str], Awaitable[None]]
+Check = Callable[[], Awaitable[None]]
+
+# Set by the worker for the duration of a step (jobs.run_generation): run before every model call, every search and
+# every evidence write. It confirms the attempt still owns its job and the student may still use AI, renews the
+# lease, and stores the calls reserved so far, so a crash never hides spent calls from the next attempt (re-audit
+# S04, S07). Absent outside a worker (tests of single functions).
+_checkpoint: ContextVar[Check | None] = ContextVar("generator_checkpoint", default=None)
+
+
+@contextmanager
+def checkpoints(check: Check) -> Iterator[None]:
+    token = _checkpoint.set(check)
+    try:
+        yield
+    finally:
+        _checkpoint.reset(token)
+
+
+async def checkpoint() -> None:
+    check = _checkpoint.get()
+    if check is not None:
+        await check()
 
 
 # ------------------------------------------------------------------------------------------- model answers
@@ -198,6 +223,7 @@ class _Metered:
     async def generate_text(self, *, system: str, prompt: str, max_tokens: int) -> LLMResult:
         if (meter := current_meter()) is not None:
             meter.admit()
+        await checkpoint()  # the reserved call is stored before it is sent
         return await self._llm.generate_text(system=system, prompt=prompt, max_tokens=max_tokens)
 
     async def generate_json[M: BaseModel](
@@ -205,6 +231,7 @@ class _Metered:
     ) -> tuple[M, str]:
         if (meter := current_meter()) is not None:
             meter.admit()
+        await checkpoint()
         return await self._llm.generate_json(system=system, prompt=prompt, schema=schema, max_tokens=max_tokens)
 
 
@@ -372,6 +399,7 @@ async def gather_evidence(
             if len(clean) < 3:
                 continue
             await db.commit()
+            await checkpoint()  # nothing leaves PaperAid for a step that may no longer run
             searched += 1
             works, failed, total = await _search(clean, inputs.subject)
             unreachable |= set(failed)
@@ -395,6 +423,7 @@ async def gather_evidence(
             _Findings,
             4000,
         )
+        await checkpoint()  # and nothing is stored for one
         for finding in findings.findings[:FINDINGS_PER_NEED]:
             work = listed.get(finding.work)
             if work is None or not work.abstract or len(finding.passage.split()) < 8:
@@ -486,6 +515,8 @@ def _student_figures_only(plan: ProposalPlan, inputs: ProposalInputs) -> Proposa
             "stated": inputs.expected_participants
             if plan.sample_size.method in ("SATURATION", "AUTHOR_STATED")
             else None,
+            # The student's own reason for a stated number wins over a drafted one (re-audit S15).
+            "rationale": inputs.sample_rationale or plan.sample_size.rationale,
             "design_effect": inputs.design_effect,
             "nonresponse_rate": inputs.nonresponse_rate,
             "adjustment_source": inputs.sampling_adjustment_source,
@@ -577,6 +608,8 @@ async def make_plan(db: AsyncSession, user: User, snap: Snapshot, stage: Stage) 
             8000,
         )
         issues = list(dict.fromkeys([*problems, *review.issues]))
+        if not review.approved and not issues:  # a negative verdict always says so (re-audit S16)
+            issues = [NOT_APPROVED]
         if review.approved and not problems:
             approved, issues = True, []
             break
@@ -703,7 +736,10 @@ async def write_chapter(
     texts: dict[str, list[str]]
     tables: dict[str, Table | None] = {s.key: None for s in sections}
 
+    returned: set[str] = set()
+
     def keep(answer: _Section, into: dict[str, list[str]], plan_owned: SectionPlan | None) -> None:
+        returned.add(answer.key)
         paragraphs = answer.paragraphs
         if plan_owned is not None and plan_owned.from_plan:
             paragraphs = statements.introduction(paragraphs, plan)  # the approved wording appears once (RG15)
@@ -845,7 +881,8 @@ async def write_chapter(
                     tables[answer.key] = answer.table
 
     await stage("Checking every statement")
-    written = Written(sections, texts, tables, warnings, revised={s.key for s in sections})
+    # A revision counts only the sections the model actually rewrote; a full write counts every section (S17).
+    written = Written(sections, texts, tables, warnings, revised=returned if request else {s.key for s in sections})
     await _final_checks(db, written, library, allowed, chapter, unresolved)
     return written
 
@@ -866,10 +903,9 @@ async def _final_checks(
         key, planned = section.key, _planned(chapter, section)
         cleaned, removed = [], 0
         for paragraph in written.texts.get(key, []):
-            text, dropped = checks.without_failing_sentences(
-                checks.strip_untraceable(paragraph, usable), library, allowed, planned_study=planned
-            )
-            removed += dropped
+            traceable, untraceable = checks.without_untraceable(paragraph, usable)
+            text, dropped = checks.without_failing_sentences(traceable, library, allowed, planned_study=planned)
+            removed += untraceable + dropped
             if text.strip():
                 cleaned.append(text)
         written.texts[key] = cleaned
@@ -965,7 +1001,14 @@ def merge(snap: Snapshot, plan: ProposalPlan, chapter: int, revised: Written) ->
             tables[s.key] = Table.model_validate(before["table"]) if before.get("table") else None
     missing = [s for s in sections if s.key in revised.revised and s.key not in done]
     warnings = [*revised.warnings, *(f"{s.number} {s.heading} was not changed." for s in missing)]
-    return Written(sections, texts, tables, warnings, dict(revised.unresolved), done)
+    # A section this step did not rewrite keeps the review state it had (re-audit S17).
+    unresolved = {
+        s.key: list(earlier[s.key].get("unresolved") or [])
+        for s in sections
+        if s.key not in done and isinstance(earlier.get(s.key), dict) and earlier[s.key].get("unresolved")
+    }
+    unresolved.update({k: v for k, v in revised.unresolved.items() if k in done})
+    return Written(sections, texts, tables, warnings, unresolved, done)
 
 
 def stored_sections(entry: Any) -> dict[str, Any]:
@@ -989,6 +1032,9 @@ def section_stamps(chapter: int, written: Written, plan: ProposalPlan, earlier: 
             "texts": written.texts.get(s.key, []),
             "table": table.model_dump() if table else None,
             "depends": decisions.stamp(chapter, s.key, plan),
+            # What the review still objected to: printed above the section, and kept through later revisions of
+            # other sections (re-audit S17).
+            "unresolved": list(written.unresolved.get(s.key, [])),
         }
     return out
 

@@ -39,7 +39,7 @@ from app.services.scholarly.aggregator import (
     resolve_identifier_reporting,
     search_progressively,
 )
-from app.services.scholarly.identifiers import Identifier, exact_identifier, parse_identifier
+from app.services.scholarly.identifiers import Identifier, exact_identifier, normalize_arxiv, parse_identifier
 from app.services.scholarly.models import ALL_PROVIDERS, ProviderName, ProviderStatus, ScholarlyWork, Subject
 from app.services.scholarly.providers import available
 from app.services.scholarly.spelling import suggest_correction
@@ -67,13 +67,19 @@ async def _results(db: AsyncSession, works: list[ScholarlyWork]) -> list[WorkOut
     """Works as the page shows them, each linked to its PaperAid record when the catalogue already has it."""
     dois = [w.doi for w in works if w.doi]
     pmids = [w.pmid for w in works if w.pmid]
+    # arXiv-only works match too, by the canonical identifier (re-audit S13), whatever form each side stored.
+    arxiv = {a for w in works if w.arxiv_id for a in (w.arxiv_id, normalize_arxiv(w.arxiv_id)) if a}
     known: dict[str, Paper] = {}
-    if dois or pmids:
+    if dois or pmids or arxiv:
         rows = (
             await db.execute(
                 select(Paper).where(
                     Paper.visibility == PaperVisibility.PUBLIC,
-                    or_(Paper.doi.in_(dois or [""]), Paper.pmid.in_(pmids or [""])),
+                    or_(
+                        Paper.doi.in_(dois or [""]),
+                        Paper.pmid.in_(pmids or [""]),
+                        Paper.arxiv_id.in_(sorted(arxiv) or [""]),
+                    ),
                 )
             )
         ).scalars()
@@ -82,9 +88,12 @@ async def _results(db: AsyncSession, works: list[ScholarlyWork]) -> list[WorkOut
                 known[f"doi:{paper.doi}"] = paper
             if paper.pmid:
                 known[f"pmid:{paper.pmid}"] = paper
+            if paper.arxiv_id:
+                known[f"arxiv:{normalize_arxiv(paper.arxiv_id) or paper.arxiv_id}"] = paper
     results = []
     for w in works:
-        match = known.get(f"doi:{w.doi}") or known.get(f"pmid:{w.pmid}")
+        arxiv_key = f"arxiv:{normalize_arxiv(w.arxiv_id) or w.arxiv_id}" if w.arxiv_id else ""
+        match = known.get(f"doi:{w.doi}") or known.get(f"pmid:{w.pmid}") or known.get(arxiv_key)
         results.append(
             WorkOut(
                 title=w.title,

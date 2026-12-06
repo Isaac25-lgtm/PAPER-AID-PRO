@@ -440,7 +440,11 @@ class DeepSeekLLM:
         for attempt in range(DEEPSEEK_TRANSIENT_RETRIES + 1):
             last = attempt == DEEPSEEK_TRANSIENT_RETRIES
             try:
-                async with slots, asyncio.timeout_at(deadline):
+                # The deadline covers waiting for a connection slot too (re-audit S09). A request is counted when it
+                # is sent, whatever comes back: one that times out may still be billed (S07).
+                async with asyncio.timeout_at(deadline), slots:
+                    if meter is not None:
+                        meter.http_calls += 1
                     response = await client.post(self.url, json=body, headers=self._headers)
             except TimeoutError as exc:
                 raise UpstreamError("The AI provider took too long to answer.") from exc
@@ -449,8 +453,6 @@ class DeepSeekLLM:
                     raise UpstreamError("Could not reach the AI provider.") from exc
                 await asyncio.sleep(min(2.0**attempt, max(0.0, deadline - loop.time())))
                 continue
-            if meter is not None:
-                meter.http_calls += 1
             status = response.status_code
             if status in (401, 402, 403, 400, 422):
                 cause = _DEEPSEEK_CAUSES.get(status, "request rejected")
@@ -479,6 +481,9 @@ class DeepSeekLLM:
         choices = data.get("choices")
         choice = choices[0] if isinstance(choices, list) and choices else None
         message = choice.get("message") if isinstance(choice, dict) else None
+        # What the provider reports it used is recorded before the answer is judged: a discarded answer is still
+        # billed (re-audit S07).
+        record_usage(data.get("usage"))
         if not isinstance(choice, dict) or not isinstance(message, dict):
             raise _malformed(TypeError("choices"))
         content = message.get("content")
@@ -495,7 +500,6 @@ class DeepSeekLLM:
             raise UpstreamError("The AI provider is overloaded. Please retry shortly.")
         if finish != DEEPSEEK_FINISHED:
             raise _malformed(ValueError("finish_reason"))
-        record_usage(data.get("usage"))
         model = data.get("model")
         return content, model if isinstance(model, str) and model else self.model
 

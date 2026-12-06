@@ -558,6 +558,29 @@ class GenerationJob(Base):
             unique=True,
             postgresql_where=text("status IN ('queued', 'running')"),
         ),
+        # One active step per student, whatever the interleaving of requests (re-audit S02).
+        Index(
+            "uq_generation_jobs_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+
+class GenerationAdmission(Base):
+    """One row per admitted generator step: the durable record the hourly, daily and deployment allowances count
+    (re-audit S03). Independent of rate-limit buckets and of project deletion; maintenance keeps two days."""
+
+    __tablename__ = "generation_admissions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_generation_admissions_user", "user_id", "created_at"),
+        Index("ix_generation_admissions_created", "created_at"),
     )
 
 
@@ -598,6 +621,8 @@ class AssistantConversation(Base):
     title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
     # Set while an answer is being written: one turn at a time per conversation (RG18).
     pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The turn that set `pending_since`: only that turn may publish its answer or release the conversation (S10).
+    pending_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _updated()
 
@@ -618,10 +643,13 @@ class AssistantMessage(Base):
     model: Mapped[str | None] = mapped_column(String(100))
     # The browser's id for a question: sending it again never stores it twice (RG18).
     client_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # An answer: the question it answers (one answer per question, S10).
+    reply_to: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assistant_messages.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = _created()
 
     __table_args__ = (
         Index("ix_assistant_messages_conversation", "conversation_id", "created_at"),
+        Index("uq_assistant_messages_reply_to", "reply_to", unique=True, postgresql_where=text("reply_to IS NOT NULL")),
         Index(
             "uq_assistant_messages_client",
             "conversation_id",

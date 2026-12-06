@@ -16,6 +16,7 @@ whose worker died or whose task was lost (RG02), and gives up on one that cannot
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -24,11 +25,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import GenerationJob, ResearchProject, User
+from app.db.models import GenerationAdmission, GenerationJob, ResearchProject, User
 from app.db.session import get_sessionmaker
 from app.errors import AIUnavailable, AppError, BudgetExceeded, RateLimited, UpstreamError
 from app.security.auth import may_use_ai
@@ -46,6 +47,9 @@ MAX_CALLS = {"plan": 30, "chapter": 40, "revise": 16}  # logical model calls, ac
 STALE_QUEUED = timedelta(minutes=40)  # queued this long without a worker: the task was lost
 GIVE_UP = timedelta(hours=3)  # a job still unfinished this long after it was asked for fails
 ACTIVE = ("queued", "running")
+ADMISSIONS_KEPT = timedelta(days=2)
+ATTEMPT_GRACE = 60  # seconds after the call deadline for publication; still far inside the lease
+OUT_OF_TIME = "This step ran out of time before it finished. Nothing was changed; please try again."
 FAILED_GENERIC = "Something went wrong while writing. Nothing was changed."
 NO_ACCESS = "AI features are no longer available on your account, so this step was stopped. Nothing was changed."
 FEATURE_OFF = "The proposal generator is switched off at the moment, so this step was stopped. Nothing was changed."
@@ -189,7 +193,11 @@ async def run_generation(job_id: uuid.UUID) -> str:
         def usage() -> dict[str, int]:
             return _total(claim.prior_usage, meter.usage())
 
-        async def stage(name: str) -> None:
+        async def renew(name: str | None = None) -> None:
+            """Still ours, still allowed: renew the lease and store usage (with the calls reserved so far)."""
+            values: dict[str, Any] = {"lease_expires_at": _now() + LEASE, "usage": usage()}
+            if name is not None:
+                values["stage"] = name
             renewed = await db.execute(
                 update(GenerationJob)
                 .where(
@@ -197,7 +205,7 @@ async def run_generation(job_id: uuid.UUID) -> str:
                     GenerationJob.attempt_token == claim.token,
                     GenerationJob.status == "running",
                 )
-                .values(stage=name, lease_expires_at=_now() + LEASE, usage=usage())
+                .values(**values)
             )
             if renewed.rowcount == 0:  # type: ignore[attr-defined]
                 await db.rollback()
@@ -207,11 +215,20 @@ async def run_generation(job_id: uuid.UUID) -> str:
             if refusal:
                 raise _Stopped(refusal)
 
+        async def stage(name: str) -> None:
+            await renew(name)
+
         try:
-            with metering(meter):
-                stored = await _execute(db, claim, user, snap, stage, usage)
+            # One absolute deadline for the whole attempt, whatever it is waiting for (re-audit S09).
+            with metering(meter), pipeline.checkpoints(renew):
+                async with asyncio.timeout(ATTEMPT_SECONDS + ATTEMPT_GRACE):
+                    stored = await _execute(db, claim, user, snap, stage, usage)
         except _Superseded:
             return "skipped"
+        except TimeoutError:
+            await db.rollback()
+            await _end(db, claim, "failed", OUT_OF_TIME, usage())
+            return "done"
         except (UpstreamError, RateLimited) as exc:
             await db.rollback()
             if claim.attempts < MAX_ATTEMPTS and (meter.seconds_left() or 0) > 60:
@@ -272,8 +289,11 @@ async def _execute(
 async def recover_generation_jobs(db: AsyncSession) -> int:
     """Jobs whose worker died (an expired lease) or whose task was lost (queued too long) are queued again and
     re-dispatched under a new task name; a job past its attempts or GIVE_UP fails with a plain message (RG02).
-    Returns how many jobs were recovered or closed."""
+    Returns how many jobs were recovered or closed. Also drops admission records older than the longest allowance
+    window (two days kept; re-audit S03)."""
     now = _now()
+    await db.execute(delete(GenerationAdmission).where(GenerationAdmission.created_at < now - ADMISSIONS_KEPT))
+    await db.commit()
     candidates = (
         (
             await db.execute(

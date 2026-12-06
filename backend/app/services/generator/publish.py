@@ -102,7 +102,8 @@ async def publish_plan(
         project.plan = result.plan.model_dump()
         project.plan_status = "draft"
         project.plan_version += 1
-        project.plan_review = {"approved": result.approved, "issues": result.issues}
+        issues = result.issues or ([] if result.approved else [pipeline.NOT_APPROVED])
+        project.plan_review = {"approved": result.approved, "issues": issues}
         project.title = result.plan.title[:300] or project.title
         warnings = [*result.notes]
         if not result.approved:

@@ -266,6 +266,15 @@ describe("proposal generator: audit regressions (Codex, December 2026)", () => {
     expect(calls.posts.at(-1)).toEqual({ path: "/generator/projects/g1/plan/approve", body: { base_version: 3, acknowledged: true } });
   });
 
+  it("re-audit S16: a negative review with no listed issue is still shown and confirmed", async () => {
+    calls.responses["/generator/projects/g1"] = project({ plan_review: { approved: false, issues: [] } });
+    wrap(<GeneratorProjectPage />, "/generator/g1", "/generator/:id");
+    expect(await screen.findByText(/independent review did not approve this plan/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve the plan/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: /I have checked the points above/ }));
+    expect(screen.getByRole("button", { name: /Approve the plan/ })).toBeEnabled();
+  });
+
   it("RG19: the editor covers the primary question and hypotheses, and saves on the version it opened", async () => {
     const hypotheses = { ...PLAN, questions_kind: "HYPOTHESES", primary_question: "What drives completion?", research_questions: ["H01: Distance is not associated with completion."], alternative_hypotheses: ["HA1: Distance is associated with completion."] } as ProposalPlan;
     calls.responses["/generator/projects/g1"] = project({ plan: hypotheses });

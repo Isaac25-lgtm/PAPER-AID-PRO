@@ -9,6 +9,10 @@ Tasks routing (project, location, queue, target URL and OIDC sender; the OIDC au
     release_checks.py live <env>                  -> validates $SERVICE_JSON and $JOB_JSON
     release_checks.py candidate <env> <image>     -> validates $REVISION_JSON (the exact revision to promote)
 
+The proposal generator's routing is bound too (re-audit S08): its queue may only be the environment's own generator
+queue, never paper processing's, and its worker URL only one of the environment's own; both are checked in the
+flags, on the live service and on the candidate.
+
 Diagnostics never print the value of a secret-bearing setting: an inline DATABASE_URL is reported only as
 "an inline value".
 """
@@ -38,6 +42,10 @@ PROFILES = {
             "TASKS_TARGET_URL": "https://paperaid-api-307658066472.europe-west4.run.app",
             "TASKS_SERVICE_ACCOUNT": "paperaid-tasks@paperaid.iam.gserviceaccount.com",
         },
+        # Unset (generator refused on Cloud Tasks) or exactly these. A separate worker service is added here, by a
+        # reviewed change, before it can be used.
+        "generation_queue": "paperaid-generation",
+        "generation_targets": ["https://paperaid-api-307658066472.europe-west4.run.app"],
     },
     "staging": {
         "service": "paperaid-api-staging",
@@ -56,6 +64,8 @@ PROFILES = {
             "TASKS_TARGET_URL": "https://paperaid-api-staging-307658066472.europe-west4.run.app",
             "TASKS_SERVICE_ACCOUNT": "paperaid-staging-api@paperaid.iam.gserviceaccount.com",
         },
+        "generation_queue": "paperaid-generation-staging",
+        "generation_targets": ["https://paperaid-api-staging-307658066472.europe-west4.run.app"],
     },
 }
 
@@ -88,8 +98,25 @@ def refuse(message: str, problems: list[str]) -> None:
     sys.exit(f"Refusing to release: {message}:\n  " + "\n  ".join(problems))
 
 
-def flag_problems(flags: str) -> list[str]:
+def routing_problems(label: str, env: dict[str, str], profile: dict | None) -> list[str]:
+    """The generator's queue and worker must be this environment's own (re-audit S08)."""
+    if profile is None:
+        return []
     problems = []
+    queue = env.get("TASKS_GENERATION_QUEUE", "")
+    if queue and queue != profile["generation_queue"]:
+        problems.append(f"{label} TASKS_GENERATION_QUEUE is {queue!r}, expected {profile['generation_queue']!r} or unset")
+    if queue and queue == profile["env"]["TASKS_QUEUE"]:
+        problems.append(f"{label} would put generator steps on the paper-processing queue {queue!r}")
+    target = env.get("TASKS_GENERATION_TARGET_URL", "")
+    if target and target not in profile["generation_targets"]:
+        problems.append(f"{label} TASKS_GENERATION_TARGET_URL {target!r} is not one of this environment's workers")
+    return problems
+
+
+def flag_problems(flags: str, profile: dict | None = None) -> list[str]:
+    problems = []
+    routing: dict[str, str] = {}
     for token in flags.split():
         name, separator, value = token.partition("=")
         if name not in ALLOWED_FLAGS or not separator:
@@ -100,7 +127,9 @@ def flag_problems(flags: str) -> list[str]:
         if custom:
             delimiter, value = custom.group(1), value[custom.end() :]
         for pair in value.split(delimiter):
-            key = pair.partition("=")[0]
+            key, _, setting = pair.partition("=")
+            if key in ("TASKS_GENERATION_QUEUE", "TASKS_GENERATION_TARGET_URL"):
+                routing[key] = setting
             if key not in ALLOWED_SETTINGS:
                 problems.append(f"setting {key!r} cannot be changed by a release (it is not a tuning setting)")
             elif key in CREDENTIAL_SETTINGS and name != "--update-secrets":
@@ -108,7 +137,9 @@ def flag_problems(flags: str) -> list[str]:
                 problems.append(
                     f"credential {key!r} must come from Secret Manager (--update-secrets={key}=secret:latest)"
                 )
-    return problems
+    if routing and profile is None:
+        problems.append("the generator's queue and worker can only be set for a named environment")
+    return problems + routing_problems("flags:", routing, profile)
 
 
 def bindings(spec: dict) -> tuple[str | None, str | None, dict[str, str]]:
@@ -140,6 +171,7 @@ def binding_problems(label: str, spec: dict, profile: dict, *, full: bool) -> li
         for key, expected in profile["env"].items():
             if env.get(key) != expected:
                 problems.append(f"{label} {key} is {env.get(key)!r}, expected {expected!r}")
+        problems += routing_problems(label, env, profile)
     return problems
 
 
@@ -151,7 +183,7 @@ def main(argv: list[str]) -> None:
     if command == "shell":
         print(f"SERVICE={profile['service']}; MIGRATE_JOB={profile['migrate_job']}")
     elif command == "flags":
-        problems = flag_problems(os.environ.get("EXTRA_DEPLOY_FLAGS", ""))
+        problems = flag_problems(os.environ.get("EXTRA_DEPLOY_FLAGS", ""), profile)
         if problems:
             refuse("EXTRA_DEPLOY_FLAGS may only tune allowed settings", problems)
     elif command == "live":

@@ -39,6 +39,7 @@ from app.db.models import (
     Document,
     DocumentCitation,
     DocumentRevision,
+    DocumentSource,
     GenerationEvidence,
     GenerationJob,
     LibraryItem,
@@ -404,6 +405,15 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                     .order_by(DocumentCitation.created_at)
                 )
             ).all()
+            # Papers attached to the document (its source list), cited or not (re-audit S12).
+            attached = (
+                await db.execute(
+                    select(DocumentSource.paper_id, Paper.title)
+                    .join(Paper, Paper.id == DocumentSource.paper_id)
+                    .where(DocumentSource.document_id == doc.id, visible)
+                    .order_by(DocumentSource.added_at)
+                )
+            ).all()
             write_json(
                 f"documents/{doc.id}.json",
                 {
@@ -428,6 +438,7 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                         }
                         for c, title in citations
                     ],
+                    "sources": [{"paper_id": paper_id, "paper_title": title} for paper_id, title in attached],
                 },
             )
             revisions = (

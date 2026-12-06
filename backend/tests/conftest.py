@@ -76,6 +76,7 @@ TABLES = [
     "assistant_messages",
     "assistant_conversations",
     "generation_evidence",
+    "generation_admissions",
     "generation_jobs",
     "research_projects",
     "audit_events",

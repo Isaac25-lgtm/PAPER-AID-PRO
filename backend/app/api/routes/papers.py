@@ -421,7 +421,9 @@ async def cite_paper(
     if style not in STYLES:
         raise ValidationFailed("Unknown citation style.")
     paper = await get_paper_for_user(db, paper_id, user)
-    formatted = await format_citations([to_csl_json(paper)], style=style, clusters=[[{"id": str(paper.id)}]])
+    item, key = to_csl_json(paper), str(paper.id)
+    await db.commit()  # the pooled connection is released while the citation engine runs (re-audit S14)
+    formatted = await format_citations([item], style=style, clusters=[[{"id": key}]])
     return {
         "style": style,
         "in_text": formatted.citations[0] if formatted.citations else "",

@@ -5,10 +5,12 @@ Revises: b3d7e1a9c4f2
 Create Date: 2026-12-06 12:00:00
 
 Expand-only: new tables. Running code never reads them, so the migration can precede the release safely.
-The foreign keys on users, documents and papers take a short SHARE ROW EXCLUSIVE lock on those tables; a lock
-timeout keeps the migration from queuing behind a long writer (and new writes from queuing behind it): it fails
-cleanly and the release can be run again (audit RG08). Every referencing column is indexed, so deleting a user or a
-paper never scans these tables (RG22). See docs/RESEARCH_GENERATOR_DESIGN.md.
+See docs/RESEARCH_GENERATOR_DESIGN.md.
+
+This revision keeps exactly the shape it was first written with (re-audit S11: one revision id, one schema). The
+audit fixes are a separate forward revision, e7a1c5d9f3b2. The lock timeout changes no shape: the foreign keys on
+users, documents and papers take a short SHARE ROW EXCLUSIVE lock, and the migration fails cleanly instead of
+queuing behind a long writer (audit RG08).
 """
 
 from collections.abc import Sequence
@@ -54,6 +56,7 @@ def upgrade() -> None:
         sa.Column("plan_status", sa.String(20), nullable=False, server_default=sa.text("'none'")),
         sa.Column("plan_version", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("plan_review", postgresql.JSONB(), nullable=False, server_default=JSONB_OBJECT),
+        sa.Column("document_id", UUID, sa.ForeignKey("documents.id", ondelete="SET NULL"), nullable=True),
         sa.Column("sections", postgresql.JSONB(), nullable=False, server_default=JSONB_OBJECT),
         _created(),
         _updated(),
@@ -77,15 +80,9 @@ def upgrade() -> None:
         sa.Column("attempt_token", UUID, nullable=True),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("queued_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
-        sa.Column("base_plan_version", sa.Integer(), nullable=True),
-        sa.Column("usage", postgresql.JSONB(), nullable=False, server_default=JSONB_OBJECT),
-        sa.Column("result", postgresql.JSONB(), nullable=False, server_default=JSONB_OBJECT),
         _created(),
     )
     op.create_index("ix_generation_jobs_project", "generation_jobs", ["project_id", "created_at"])
-    op.create_index("ix_generation_jobs_user_status", "generation_jobs", ["user_id", "status"])
-    op.create_index("ix_generation_jobs_status_queued", "generation_jobs", ["status", "queued_at"])
     op.create_index(
         "uq_generation_jobs_active_project",
         "generation_jobs",
@@ -98,7 +95,6 @@ def upgrade() -> None:
         "generation_evidence",
         sa.Column("project_id", UUID, sa.ForeignKey("research_projects.id", ondelete="CASCADE"), primary_key=True),
         sa.Column("id", sa.String(7), primary_key=True),
-        sa.Column("identity", sa.String(64), nullable=False),
         sa.Column("paper_id", UUID, sa.ForeignKey("papers.id", ondelete="SET NULL"), nullable=True),
         sa.Column("chapter", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("need", sa.Text(), nullable=False, server_default=sa.text("''")),
@@ -107,16 +103,13 @@ def upgrade() -> None:
         sa.Column("source", postgresql.JSONB(), nullable=False, server_default=JSONB_OBJECT),
         sa.Column("usable", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         _created(),
-        sa.UniqueConstraint("project_id", "identity", name="uq_generation_evidence_identity"),
     )
-    op.create_index("ix_generation_evidence_paper", "generation_evidence", ["paper_id"])
 
     op.create_table(
         "assistant_conversations",
         sa.Column("id", UUID, primary_key=True),
         _user(),
         sa.Column("title", sa.String(200), nullable=False, server_default=sa.text("'New conversation'")),
-        sa.Column("pending_since", sa.DateTime(timezone=True), nullable=True),
         _created(),
         _updated(),
     )
@@ -134,30 +127,17 @@ def upgrade() -> None:
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column("citations", postgresql.JSONB(), nullable=False, server_default=JSONB_LIST),
         sa.Column("model", sa.String(100), nullable=True),
-        sa.Column("client_id", UUID, nullable=True),
         _created(),
     )
     op.create_index("ix_assistant_messages_conversation", "assistant_messages", ["conversation_id", "created_at"])
-    op.create_index(
-        "uq_assistant_messages_client",
-        "assistant_messages",
-        ["conversation_id", "client_id"],
-        unique=True,
-        postgresql_where=sa.text("client_id IS NOT NULL"),
-    )
 
 
 def downgrade() -> None:
-    # Destructive for the feature's own records (proposals, steps, evidence, conversations); never for older tables.
-    op.drop_index("uq_assistant_messages_client", table_name="assistant_messages")
     op.drop_index("ix_assistant_messages_conversation", table_name="assistant_messages")
     op.drop_table("assistant_messages")
     op.drop_index("ix_assistant_conversations_user_updated", table_name="assistant_conversations")
     op.drop_table("assistant_conversations")
-    op.drop_index("ix_generation_evidence_paper", table_name="generation_evidence")
     op.drop_table("generation_evidence")
-    op.drop_index("ix_generation_jobs_status_queued", table_name="generation_jobs")
-    op.drop_index("ix_generation_jobs_user_status", table_name="generation_jobs")
     op.drop_index("uq_generation_jobs_active_project", table_name="generation_jobs")
     op.drop_index("ix_generation_jobs_project", table_name="generation_jobs")
     op.drop_table("generation_jobs")

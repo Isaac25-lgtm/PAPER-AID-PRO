@@ -93,9 +93,12 @@ async def enqueue_job(job_id: uuid.UUID) -> None:
 
 
 def generation_queue_ready() -> bool:
-    """Generator steps never share paper processing's queue on Cloud Tasks (audit RG04)."""
+    """Generator steps never share paper processing's queue on Cloud Tasks (audit RG04, re-audit S08)."""
     settings = get_settings()
-    return settings.tasks_backend == "inline" or bool(settings.tasks_generation_queue)
+    if settings.tasks_backend == "inline":
+        return True
+    queue = settings.tasks_generation_queue
+    return bool(queue) and queue != settings.tasks_queue
 
 
 async def enqueue_generation(job_id: uuid.UUID, *, redispatch: bool = False) -> None:

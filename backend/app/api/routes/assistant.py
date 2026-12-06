@@ -143,9 +143,9 @@ async def send(
     message = asked.answered
     if message is None:
         try:
-            message = await assistant.reply(db, user, conversation_id, asked.question)
+            message = await assistant.reply(db, user, conversation_id, asked.question, asked.token)
         except BaseException:
-            await assistant.release(db, conversation_id)
+            await assistant.release(db, conversation_id, asked.token)
             raise
     fresh = await _owned(db, conversation_id, user)
     return ExchangeOut(reply=MessageOut.model_validate(message), conversation=ConversationOut.model_validate(fresh))

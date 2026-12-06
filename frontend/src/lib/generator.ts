@@ -64,6 +64,7 @@ export interface ProposalInputs {
   population_size: number | null;
   population_source: string;
   expected_participants: number | null;
+  sample_rationale?: string;
   design_effect: number | null;
   nonresponse_rate: number | null;
   sampling_adjustment_source: string;

@@ -15,11 +15,11 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DB, AppSettings
-from app.db.models import Document, GenerationJob, ResearchProject, User
+from app.db.models import Document, GenerationAdmission, GenerationJob, ResearchProject, User
 from app.errors import (
     AIFeatureOff,
     AINotConfigured,
@@ -31,7 +31,6 @@ from app.errors import (
     ValidationFailed,
 )
 from app.security.auth import VerifiedUser, ai_allowed_for
-from app.security.rate_limit import enforce_rate_limit
 from app.services.ai.providers import llm_available
 from app.services.generator import decisions, jobs, pipeline, rulebook, sampling
 from app.services.generator.models import ProposalInputs, ProposalPlan, SampleSize, TitlePage
@@ -42,6 +41,7 @@ router = APIRouter(prefix="/generator", tags=["research generator"])
 
 FEATURE = "The research proposal generator"
 BUSY = "PaperAid is already working on one of your proposals. Wait for it to finish."
+ADMISSION_LOCK = 7_301_906_244  # pg_advisory_xact_lock key serialising generator admissions (re-audit S02)
 
 
 # ---------------------------------------------------------------------------------------------------- schemas
@@ -232,7 +232,8 @@ async def _refuse_while_running(db: DB, project: ResearchProject) -> None:
 
 def _synced_inputs(inputs: ProposalInputs, plan: ProposalPlan) -> ProposalInputs:
     """The student's own figures live in the inputs; an edit of them in the plan updates the inputs, including
-    clearing one (RG16). A population figure is only accepted with its source."""
+    clearing one (RG16): the population, the adjustments, and a stated participant target with its reason, which a
+    regenerated plan keeps (re-audit S15). A population figure is only accepted with its source."""
     size = plan.sample_size
     if size.population is not None and not size.population_source.strip():
         raise ValidationFailed(
@@ -240,6 +241,7 @@ def _synced_inputs(inputs: ProposalInputs, plan: ProposalPlan) -> ProposalInputs
         )
     if (size.design_effect is not None or size.nonresponse_rate is not None) and not size.adjustment_source.strip():
         raise ValidationFailed("Say where the design effect or the non-response rate comes from.")
+    stated = size.method in ("SATURATION", "AUTHOR_STATED")
     return inputs.model_copy(
         update={
             "population_size": size.population,
@@ -249,51 +251,55 @@ def _synced_inputs(inputs: ProposalInputs, plan: ProposalPlan) -> ProposalInputs
             "sampling_adjustment_source": size.adjustment_source.strip()
             if size.design_effect is not None or size.nonresponse_rate is not None
             else "",
+            "expected_participants": size.stated if stated else inputs.expected_participants,
+            "sample_rationale": size.rationale.strip()
+            if stated and size.stated is not None
+            else (inputs.sample_rationale if not stated else ""),
         }
     )
 
 
+async def _count(db: DB, *conditions: Any) -> int:
+    return int(
+        (await db.execute(select(func.count()).select_from(GenerationAdmission).where(*conditions))).scalar_one()
+    )
+
+
 async def _admit(db: DB, user: User, settings: AppSettings) -> None:
-    """Admission for a writing step: per student and for the whole deployment (RG04, RG09)."""
-    active = (
+    """Admission for a writing step, per student and for the whole deployment (RG04, RG09). It runs in the same
+    transaction as the job's insert, under one deployment-wide lock, so concurrent requests are decided one after
+    another and the limits hold exactly (re-audit S02). The allowances count a durable ledger of admitted steps over
+    rolling windows, which neither rate-limit cleanup nor deleting a proposal can shorten (S03). Nothing is counted
+    for a refused request."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMISSION_LOCK})
+    running, mine_running = (
         await db.execute(
-            select(func.count())
-            .select_from(GenerationJob)
-            .where(GenerationJob.user_id == user.id, GenerationJob.status.in_(jobs.ACTIVE))
+            select(func.count(), func.count().filter(GenerationJob.user_id == user.id)).where(
+                GenerationJob.status.in_(jobs.ACTIVE)
+            )
         )
-    ).scalar_one()
-    if active:
+    ).one()
+    if mine_running:
         raise Conflict(BUSY, code="STEP_RUNNING")
-    running = (
-        await db.execute(select(func.count()).select_from(GenerationJob).where(GenerationJob.status.in_(jobs.ACTIVE)))
-    ).scalar_one()
     if running >= settings.generation_max_active:
         raise RateLimited("Many proposals are being written right now. Please try again in a few minutes.",
                           retry_after=120)  # fmt: skip
-    today = (
-        await db.execute(
-            select(func.count())
-            .select_from(GenerationJob)
-            .where(GenerationJob.created_at >= datetime.now(UTC) - timedelta(days=1))
-        )
-    ).scalar_one()
-    if today >= settings.generation_max_per_day:
+    now = datetime.now(UTC)
+    if await _count(db, GenerationAdmission.created_at >= now - timedelta(days=1)) >= settings.generation_max_per_day:
         raise RateLimited("The proposal generator has reached today's limit. Please try again tomorrow.",
                           retry_after=3600)  # fmt: skip
-    await enforce_rate_limit(
-        db,
-        key=f"generator:{user.id}",
-        limit=settings.rate_limit_generation_per_hour,
-        window_seconds=3600,
-        action="Writing steps",
-    )
-    await enforce_rate_limit(
-        db,
-        key=f"generator-day:{user.id}",
-        limit=settings.rate_limit_generation_per_day,
-        window_seconds=86400,
-        action="Writing steps today",
-    )
+    mine = GenerationAdmission.user_id == user.id
+    if await _count(db, mine, GenerationAdmission.created_at >= now - timedelta(hours=1)) >= (
+        settings.rate_limit_generation_per_hour
+    ):
+        raise RateLimited("You have reached the limit of writing steps for this hour. Please try again later.",
+                          retry_after=900)  # fmt: skip
+    if await _count(db, mine, GenerationAdmission.created_at >= now - timedelta(days=1)) >= (
+        settings.rate_limit_generation_per_day
+    ):
+        raise RateLimited("You have reached today's limit of writing steps. Please try again tomorrow.",
+                          retry_after=3600)  # fmt: skip
+    db.add(GenerationAdmission(user_id=user.id, created_at=now))
 
 
 # --------------------------------------------------------------------------------------------------- routes
@@ -395,8 +401,13 @@ async def approve_plan(project_id: uuid.UUID, body: ApproveIn, db: DB, user: Ver
         raise ValidationFailed(
             "Fix the plan before approving it: " + " ".join(problems), details={"problems": problems}
         )
-    raised = list((project.plan_review or {}).get("issues") or [])
-    if (raised or plan.sampling_assumed) and not body.acknowledged:
+    review = project.plan_review or {}
+    raised = list(review.get("issues") or [])
+    # Every negative verdict, every point raised and every assumed setting is confirmed (RG05, S16).
+    negative = review.get("approved") is False
+    if negative and not raised:
+        raised = [pipeline.NOT_APPROVED]
+    if (raised or negative or plan.sampling_assumed) and not body.acknowledged:
         raise ValidationFailed(
             "Confirm that you have checked the points PaperAid's review raised and the settings it assumed.",
             details={"issues": raised, "assumed": plan.sampling_assumed},
@@ -451,7 +462,7 @@ async def start_job(project_id: uuid.UUID, body: JobIn, db: DB, user: VerifiedUs
     db.add(job)
     try:
         await db.commit()
-    except IntegrityError as exc:  # uq_generation_jobs_active_project: a step is already running
+    except IntegrityError as exc:  # uq_generation_jobs_active_project / _active_user: a step is already running
         await db.rollback()
         raise Conflict(
             "PaperAid is already working on this proposal. Wait for it to finish.", code="STEP_RUNNING"

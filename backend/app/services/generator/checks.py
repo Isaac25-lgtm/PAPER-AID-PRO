@@ -228,6 +228,7 @@ def paragraph_problems(
         *quote_problems(text, library, context=context),
         *gap_problems(text),
         *tense_problems(text, planned_study=planned_study),
+        *uncited_claim_problems(text, planned_study=planned_study),
     ]
 
 
@@ -251,7 +252,8 @@ def table_problems(
     for text in [caption, *(cell for row in rows for cell in row)]:
         if text.strip():
             problems += [*citation_problems(text, set(library)), *figure_problems(text, library, allowed_text)]
-            problems += gap_problems(text)
+            # A cell cannot cite, so a cell reporting research or an effect can never be checked (re-audit S05).
+            problems += [*gap_problems(text), *uncited_claim_problems(text, planned_study=False)]
     return [f"In the table: {p}" for p in dict.fromkeys(problems)]
 
 
@@ -270,6 +272,71 @@ def without_failing_sentences(
             removed += 1
             continue
         kept.append(sentence)
+    return " ".join(kept), removed
+
+
+# ------------------------------------------------------------------------- claims that need a source (re-audit S05/S06)
+# A sentence reporting what research found ("Previous studies showed ...", "Evidence suggests ...").
+FINDING = re.compile(
+    r"\b(?:stud(?:y|ies)|research(?:ers)?|evidence|trials?|surveys?|reviews?|meta-analys[ie]s|literature|authors?|"
+    r"scholars?|data|findings?|reports?|it\s+is\s+(?:known|well\s+established|widely\s+reported))\b[^.?!]{0,80}?"
+    r"\b(?:found|finds?|show(?:s|ed|n)?|report(?:s|ed)?|demonstrat\w*|reveal\w*|indicat\w*|suggest(?:s|ed)?|"
+    r"conclud\w*|confirm\w*|establish\w*|document\w*|observ\w*|note[sd]?|that)\b",
+    re.I,
+)
+# A sentence asserting an empirical effect or comparison ("Shorter forms doubled participation.").
+EMPIRICAL = re.compile(
+    r"\b(?:doubl|tripl|halv|quadrupl)(?:ed|es|ing)\b"
+    r"|\b(?:increased|decreased|reduced|improved|raised|lowered|boosted|caused|predicted|outperformed|"
+    r"prevented|accelerated|hindered)\b"
+    r"|\b(?:was|were|is|are)\s+(?:(?:significantly|strongly|positively|negatively|inversely|consistently)\s+)?"
+    r"(?:associated|correlated)\b"
+    r"|\b(?:was|were)\s+(?:(?:significantly|much|far|slightly)\s+)?(?:higher|lower|greater|smaller|more|less|better|"
+    r"worse|faster|slower)\b"
+    r"|\b(?:more|less)\s+likely\b|\bled\s+to\b|\bresulted\s+in\b|\b(?:is|are)\s+known\s+to\b",
+    re.I,
+)
+# The student's own planned study, or a statement about the future: not a report of published research.
+OWN_OR_FUTURE = re.compile(
+    r"\b(?:this|the\s+present|the\s+current|the\s+proposed|our)\s+(?:study|research|proposal|project)\b"
+    r"|\b(?:will|would|shall|could|may|might|should|aims?\s+to|seeks?\s+to|intends?\s+to)\b",
+    re.I,
+)
+
+
+def reports_research(sentence: str, *, empirical: bool = True) -> bool:
+    """Whether a sentence states what research found or an empirical effect, so it needs a source. `empirical=False`
+    checks only explicit reports of findings (sections describing the planned study)."""
+    text = ANY_TOKEN.sub(" ", sentence)
+    if OWN_OR_FUTURE.search(text):
+        return False
+    return bool(FINDING.search(text) or (empirical and EMPIRICAL.search(text)))
+
+
+def uncited_claim_problems(text: str, *, planned_study: bool) -> list[str]:
+    """Sentences that report research or an empirical effect without citing evidence (re-audit S05). Such a sentence
+    cannot be checked against any source, so it is never delivered."""
+    return [
+        f"'{sentence.strip()[:80]}' reports research or an effect without citing evidence; cite it or remove it."
+        for sentence in sentences(text)
+        if not cited_ids(sentence) and reports_research(sentence, empirical=not planned_study)
+    ]
+
+
+def without_untraceable(paragraph: str, usable: set[str]) -> tuple[str, int]:
+    """Last resort after repair (re-audit S05): a sentence citing evidence that is not usable, or carrying a citation
+    typed by hand, is removed whole. Removing only its marker would turn an unsupported claim into uncited prose. A
+    narrative token keeps its evidence and becomes a parenthetical one. Returns the text and how many sentences were
+    removed."""
+    kept, removed = [], 0
+    for sentence in sentences(paragraph):
+        tokens = [TOKEN.fullmatch(t) for t in ANY_TOKEN.findall(sentence)]
+        if any(t is None or t.group(1) not in usable for t in tokens) or TYPED_CITATION.search(
+            ANY_TOKEN.sub(" ", sentence)
+        ):
+            removed += 1
+            continue
+        kept.append(ANY_TOKEN.sub(lambda m: m.group(0).replace("|n", ""), sentence))
     return " ".join(kept), removed
 
 

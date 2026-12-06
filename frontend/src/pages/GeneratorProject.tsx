@@ -151,9 +151,12 @@ function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: Re
   const [acknowledged, setAcknowledged] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const plan = project.plan;
-  const raised = project.plan_review.issues ?? [];
+  const negative = project.plan_review.approved === false;
+  const raised = (project.plan_review.issues ?? []).length > 0 || !negative
+    ? project.plan_review.issues ?? []
+    : ["PaperAid's independent review did not approve this plan. Read it carefully before you approve it."];
   const assumed = plan?.sampling_assumed ?? [];
-  const mustConfirm = raised.length > 0 || assumed.length > 0;
+  const mustConfirm = negative || raised.length > 0 || assumed.length > 0; // re-audit S16
   useEffect(() => setAcknowledged(false), [project.plan_version]);
   const approve = useMutation({
     mutationFn: () => api.post<ResearchProject>(`/generator/projects/${project.id}/plan/approve`, { base_version: project.plan_version, acknowledged }),

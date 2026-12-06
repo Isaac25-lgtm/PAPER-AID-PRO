@@ -39,6 +39,8 @@ class ProposalInputs(BaseModel):
     population_size: int | None = Field(default=None, ge=1, le=100_000_000)
     population_source: str = Field(default="", max_length=300)
     expected_participants: int | None = Field(default=None, ge=1, le=1_000_000)
+    # Why that number is enough (saturation or a stated number): the student's reason, kept with the figure.
+    sample_rationale: str = Field(default="", max_length=600)
     design_effect: float | None = Field(default=None, gt=0, le=100, allow_inf_nan=False)
     nonresponse_rate: float | None = Field(default=None, ge=0, lt=1, allow_inf_nan=False)
     sampling_adjustment_source: str = Field(default="", max_length=300)
