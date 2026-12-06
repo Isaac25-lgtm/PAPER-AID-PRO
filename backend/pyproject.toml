@@ -78,6 +78,8 @@ files = [
     "app/services/fuzzy.py",
     "app/services/generator",
     "app/api/routes/generator.py",
+    "app/services/assistant.py",
+    "app/api/routes/assistant.py",
     "app/services/scholarly/spelling.py",
     "app/services/scholarly/identifiers.py",
     "app/services/deep_research.py",
