@@ -80,7 +80,7 @@ export function SectionGuide({ section }: { section: SectionKey; className?: str
         type="button"
         onClick={() => setCollapsed(false)}
         aria-expanded={false}
-        className="fixed bottom-4 right-4 z-30 flex items-center gap-2 rounded-full border border-slate-200 bg-white py-2 pl-2 pr-4 text-sm font-medium text-slate-900 shadow-lg transition hover:border-slate-300"
+        className="fixed bottom-[calc(1rem+var(--assistant-dock,0px))] right-4 z-30 flex items-center gap-2 rounded-full border border-slate-200 bg-white py-2 pl-2 pr-4 text-sm font-medium text-slate-900 shadow-lg transition hover:border-slate-300"
       >
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-white"><Play className="h-3 w-3" aria-hidden /></span>
         How {guide.title} works
@@ -90,7 +90,7 @@ export function SectionGuide({ section }: { section: SectionKey; className?: str
   return (
     <section
       aria-label={`How ${guide.title} works`}
-      className="fixed inset-x-3 bottom-3 z-30 max-h-[min(72vh,620px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-x-auto sm:right-4 sm:w-[420px]"
+      className="fixed inset-x-3 bottom-[calc(0.75rem+var(--assistant-dock,0px))] z-30 max-h-[min(72vh,620px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-x-auto sm:right-4 sm:w-[420px]"
     >
       <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
         <div className="min-w-0 flex-1">

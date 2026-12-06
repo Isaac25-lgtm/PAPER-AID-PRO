@@ -349,7 +349,7 @@ describe("assistant", () => {
   it("keeps the input closed while AI is not connected", async () => {
     calls.responses["/assistant/status"] = { ai: false, enabled: false };
     wrap(<AssistantPage />, "/assistant", "/assistant");
-    expect(await screen.findByText("The assistant is switched off for now")).toBeInTheDocument();
+    expect(await screen.findByText("PaperAid AI is switched off for now")).toBeInTheDocument();
     expect(screen.getByLabelText("Your message")).toBeDisabled();
   });
 

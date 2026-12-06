@@ -103,14 +103,14 @@ export default function AssistantPage() {
   return (
     <Container>
       <PageHeader
-        title="Assistant"
+        title="PaperAid AI"
         subtitle="Ask about your research and writing: topics, objectives, designs, sampling, analysis, structure and style. When it states what research found, it cites papers from your library, linked so you can check them."
         actions={<Button variant="secondary" size="sm" onClick={() => create.mutate()} loading={create.isPending}><MessageSquarePlus className="h-4 w-4" /> New conversation</Button>}
       />
       {aiOff && (
         <div className="mb-4">
-          <Alert kind="info" title={status.data?.enabled ? "AI is not available for your account yet" : "The assistant is switched off for now"}>
-            The assistant starts answering once it is switched on. Your conversations are kept.
+          <Alert kind="info" title={status.data?.enabled ? "AI is not available for your account yet" : "PaperAid AI is switched off for now"}>
+            PaperAid AI starts answering once it is switched on. Your conversations are kept.
           </Alert>
         </div>
       )}
