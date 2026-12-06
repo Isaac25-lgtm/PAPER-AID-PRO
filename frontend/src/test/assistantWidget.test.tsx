@@ -51,12 +51,12 @@ beforeEach(() => {
 describe("floating assistant", () => {
   it("stays a button until opened, and asks the server for nothing meanwhile", async () => {
     show();
-    const open = screen.getByRole("button", { name: "Open the assistant" });
+    const open = screen.getByRole("button", { name: "Ask PaperAid AI" });
     expect(open).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.gets).toEqual([]);
     await userEvent.click(open);
-    expect(screen.getByRole("dialog", { name: "Assistant" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "PaperAid AI" })).toBeInTheDocument();
     expect(screen.getByLabelText("Your message")).toHaveFocus();
   });
 
@@ -72,20 +72,20 @@ describe("floating assistant", () => {
       ],
     };
     show();
-    await userEvent.click(screen.getByRole("button", { name: "Open the assistant" }));
+    await userEvent.click(screen.getByRole("button", { name: "Ask PaperAid AI" }));
     await userEvent.type(screen.getByLabelText("Your message"), "How should I sample?{Enter}");
     expect(calls.posts[0]!.path).toBe("/assistant/conversations");
     expect(calls.posts[1]).toEqual({ path: "/assistant/conversations/c7/messages", body: { content: "How should I sample?", client_id: expect.any(String) } });
     expect(await screen.findByText("Use stratified sampling.")).toBeInTheDocument();
     expect(screen.getByText(/AI-generated/)).toBeInTheDocument();
     expect(window.localStorage.getItem("paperaid.assistant.widget.u1")).toBe("c7"); // the same chat on the next page
-    expect(screen.getByRole("link", { name: "Open the full assistant page" })).toHaveAttribute("href", "/assistant/c7");
+    expect(screen.getByRole("link", { name: "Open the full PaperAid AI page" })).toHaveAttribute("href", "/assistant/c7");
   });
 
   it("says when the assistant is off and sends nothing", async () => {
     calls.responses["/assistant/status"] = { ai: false, enabled: false };
     show();
-    await userEvent.click(screen.getByRole("button", { name: "Open the assistant" }));
+    await userEvent.click(screen.getByRole("button", { name: "Ask PaperAid AI" }));
     expect(await screen.findByText(/switched off for now/)).toBeInTheDocument();
     expect(screen.getByLabelText("Your message")).toBeDisabled();
     expect(calls.posts).toEqual([]);
@@ -93,24 +93,31 @@ describe("floating assistant", () => {
 
   it("closes with Escape and returns focus to its button", async () => {
     show();
-    const open = screen.getByRole("button", { name: "Open the assistant" });
+    const open = screen.getByRole("button", { name: "Ask PaperAid AI" });
     await userEvent.click(open);
     fireEvent.keyDown(screen.getByLabelText("Your message"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("button", { name: "Open the assistant" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Ask PaperAid AI" })).toHaveFocus();
   });
 
   it("never sends while an input method is composing", async () => {
     show();
-    await userEvent.click(screen.getByRole("button", { name: "Open the assistant" }));
+    await userEvent.click(screen.getByRole("button", { name: "Ask PaperAid AI" }));
     const input = screen.getByLabelText("Your message");
     await userEvent.type(input, "你好");
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(calls.posts).toEqual([]);
   });
 
-  it("is not shown on the full Assistant page", () => {
+  it("moves the page guide above itself while it is on screen", () => {
+    const view = show();
+    expect(document.documentElement.style.getPropertyValue("--assistant-dock")).toBe("3.5rem");
+    view.unmount();
+    expect(document.documentElement.style.getPropertyValue("--assistant-dock")).toBe("");
+  });
+
+  it("is not shown on the full PaperAid AI page", () => {
     show("/assistant/c1");
-    expect(screen.queryByRole("button", { name: "Open the assistant" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask PaperAid AI" })).toBeNull();
   });
 });

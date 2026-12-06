@@ -95,7 +95,7 @@ describe("workspace sidebar", () => {
     expect(within(research).getByRole("link", { name: "Ask my papers" })).toHaveAttribute("href", "/research");
     expect(within(research).getByRole("link", { name: "Deep research" })).toHaveAttribute("href", "/research/deep");
     expect(within(research).getByRole("link", { name: "Proposal generator" })).toHaveAttribute("href", "/generator");
-    expect(within(sidebar).getByRole("link", { name: "Assistant" })).toHaveAttribute("href", "/assistant");
+    expect(within(sidebar).getByRole("link", { name: "PaperAid AI" })).toHaveAttribute("href", "/assistant");
     expect(within(sidebar).queryByRole("link", { name: /Catalog/ })).not.toBeInTheDocument();
     expect(within(sidebar).queryByRole("link", { name: /Admin/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create account" })).not.toBeInTheDocument(); // no public header

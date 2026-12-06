@@ -15,6 +15,9 @@ interface ConversationDetail extends AssistantConversation {
 }
 
 const SHOWN = 60; // the newest messages the panel shows; the full page shows the rest
+// While the button is on screen, the section guide's pill and panel sit above it instead of under it.
+const DOCK = "--assistant-dock";
+const DOCK_HEIGHT = "3.5rem"; // the button (2.75rem) and a gap
 const storeKey = (userId: string) => `paperaid.assistant.widget.${userId}`;
 
 function readStored(userId: string | undefined): string | null {
@@ -26,7 +29,7 @@ function readStored(userId: string | undefined): string | null {
   }
 }
 
-/** The assistant as a floating chat on every signed-in page (not on the full Assistant page, which is the same
+/** PaperAid AI as a floating chat on every signed-in page (not on the full PaperAid AI page, which is the same
  * conversation on a larger canvas). The panel keeps its conversation between pages and visits; "New conversation"
  * starts another; the full page lists them all. Same API, rules and limits as the page: replies cite only papers in
  * the person's library, each question carries a client id so a retry never asks twice, and nothing is sent while the
@@ -108,7 +111,17 @@ export function AssistantWidget() {
     if (open) input.current?.focus();
   }, [open]);
 
-  if (!user || location.pathname.startsWith("/assistant")) return null;
+  const shown = Boolean(user) && !location.pathname.startsWith("/assistant");
+  useEffect(() => {
+    if (!shown) return;
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty(DOCK, DOCK_HEIGHT);
+    return () => {
+      rootStyle.removeProperty(DOCK);
+    };
+  }, [shown]);
+
+  if (!shown) return null;
 
   const close = () => {
     setOpen(false);
@@ -141,12 +154,12 @@ export function AssistantWidget() {
         <section
           id={panelId}
           role="dialog"
-          aria-label="Assistant"
+          aria-label="PaperAid AI"
           className="flex h-[min(560px,calc(100vh-6.5rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
         >
           <header className="flex items-center gap-2 border-b border-slate-200 px-3 py-2">
             <MessagesSquare className="h-4 w-4 text-brand-600" aria-hidden />
-            <h2 className="flex-1 text-sm font-semibold text-slate-950">Assistant</h2>
+            <h2 className="flex-1 text-sm font-semibold text-slate-950">PaperAid AI</h2>
             <button type="button" onClick={fresh} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="New conversation" title="New conversation">
               <MessageSquarePlus className="h-4 w-4" />
             </button>
@@ -154,12 +167,12 @@ export function AssistantWidget() {
               to={conversationId ? `/assistant/${conversationId}` : "/assistant"}
               onClick={() => setOpen(false)}
               className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              aria-label="Open the full assistant page"
+              aria-label="Open the full PaperAid AI page"
               title="Open the full page"
             >
               <Maximize2 className="h-4 w-4" />
             </Link>
-            <button type="button" onClick={close} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Close the assistant">
+            <button type="button" onClick={close} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Close PaperAid AI">
               <X className="h-4 w-4" />
             </button>
           </header>
@@ -167,7 +180,7 @@ export function AssistantWidget() {
           <div className="flex-1 space-y-3 overflow-y-auto px-3 py-3" role="log" aria-live="polite" aria-label="Conversation">
             {aiOff && (
               <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                {status.data?.enabled ? "AI is not available for your account yet." : "The assistant is switched off for now."} Your conversations are kept.
+                {status.data?.enabled ? "AI is not available for your account yet." : "PaperAid AI is switched off for now."} Your conversations are kept.
               </p>
             )}
             {conversationId && detail.isLoading && <Spinner />}
@@ -218,11 +231,11 @@ export function AssistantWidget() {
         onClick={() => (open ? close() : setOpen(true))}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={open ? "Close the assistant" : "Open the assistant"}
-        title="Assistant"
-        className="flex h-12 w-12 items-center justify-center rounded-full bg-brand-500 text-white shadow-lg transition hover:bg-brand-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500"
+        aria-label={open ? "Close PaperAid AI" : undefined}
+        className="flex h-11 items-center gap-2 rounded-full bg-brand-500 pl-3.5 pr-4 text-sm font-semibold text-white shadow-lg transition hover:bg-brand-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500"
       >
-        {open ? <X className="h-5 w-5" aria-hidden /> : <MessagesSquare className="h-5 w-5" aria-hidden />}
+        {open ? <X className="h-4 w-4" aria-hidden /> : <MessagesSquare className="h-4 w-4" aria-hidden />}
+        {open ? "Close" : "Ask PaperAid AI"}
       </button>
     </div>
   );

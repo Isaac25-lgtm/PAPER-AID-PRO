@@ -98,7 +98,7 @@ function Sidebar({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTo
         { to: "/generator", label: "Proposal generator", icon: GraduationCap },
       ],
     },
-    { to: "/assistant", label: "Assistant", icon: MessagesSquare },
+    { to: "/assistant", label: "PaperAid AI", icon: MessagesSquare },
     { to: "/discover", label: "Find papers", icon: Search, alsoOn: ["/papers"] },
     { to: "/tools/citations", label: "Citations", icon: Quote },
     ...(user?.role === "admin" ? [{ to: "/admin", label: "Admin", icon: Shield }] : []),
