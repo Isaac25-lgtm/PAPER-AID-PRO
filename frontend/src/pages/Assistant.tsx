@@ -1,39 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageSquarePlus, Send, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
+import { AssistantBubble } from "@/components/AssistantReply";
 import { AIError } from "@/components/GroundedAnswerView";
 import { Container } from "@/components/Layout";
 import { Alert, Button, Card, EmptyState, PageHeader, Spinner, Textarea } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import type { AssistantCitation, AssistantConversation, AssistantMessage } from "@/lib/generator";
+import type { AssistantConversation, AssistantMessage } from "@/lib/generator";
 
 interface ConversationDetail extends AssistantConversation {
   messages: AssistantMessage[];
 }
 
-/** The reply with each [E1] marker linked to the library paper it cites. */
-export function ReplyText({ content, citations }: { content: string; citations: AssistantCitation[] }) {
-  const byMarker = new Map(citations.map((c) => [c.marker, c]));
-  const parts = content.split(/(\[E\d{1,2}\])/g);
-  return (
-    <p className="whitespace-pre-wrap">
-      {parts.map((part, i) => {
-        const cited = /^\[(E\d{1,2})\]$/.exec(part);
-        const citation = cited?.[1] ? byMarker.get(cited[1]) : undefined;
-        if (!cited) return <Fragment key={i}>{part}</Fragment>;
-        if (!citation) return null;
-        return (
-          <Link key={i} to={`/papers/${citation.paper_id}`} title={citation.title} aria-label={`Source ${citation.marker.slice(1)}: ${citation.title}`} className="mx-0.5 align-super text-xs font-semibold text-brand-700 hover:underline">
-            {citation.marker.slice(1)}
-          </Link>
-        );
-      })}
-    </p>
-  );
-}
+export { ReplyText } from "@/components/AssistantReply";
 
 /** The AI assistant: conversations about research and writing that cite only papers in the person's library. */
 export default function AssistantPage() {
@@ -160,19 +142,7 @@ export default function AssistantPage() {
             {messages.length === 0 && !pending && !detail.isLoading && (
               <EmptyState title="Ask anything about your research">For example: "Help me narrow my topic", "Which design suits these objectives?" or "What does my library say about distance and uptake?"</EmptyState>
             )}
-            {messages.map((m) => (
-              <div key={m.id} className={m.role === "user" ? "ml-auto max-w-[85%] rounded-lg bg-slate-900 px-4 py-2 text-sm text-white" : "max-w-[90%] text-sm text-slate-800"}>
-                {m.role === "user" ? <p className="whitespace-pre-wrap">{m.content}</p> : <ReplyText content={m.content} citations={m.citations} />}
-                {m.role === "assistant" && m.model && <p className="mt-1 text-[11px] uppercase tracking-wide text-slate-400">AI-generated; check it before you rely on it</p>}
-                {m.citations.length > 0 && (
-                  <ol className="mt-2 space-y-0.5 border-l-2 border-slate-200 pl-3 text-xs text-slate-600">
-                    {m.citations.map((c) => (
-                      <li key={c.marker}><span className="font-semibold" aria-hidden>{c.marker.slice(1)}.</span> <Link to={`/papers/${c.paper_id}`} className="hover:underline">{c.title}</Link>{c.year ? ` (${c.year})` : ""}</li>
-                    ))}
-                  </ol>
-                )}
-              </div>
-            ))}
+            {messages.map((m) => <AssistantBubble key={m.id} message={m} />)}
             {pending && (
               <>
                 <div className="ml-auto max-w-[85%] rounded-lg bg-slate-900 px-4 py-2 text-sm text-white"><p className="whitespace-pre-wrap">{pending}</p></div>
