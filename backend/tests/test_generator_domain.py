@@ -54,7 +54,10 @@ def plan(**changes: object) -> ProposalPlan:
 
 def test_the_rulebook_is_paper_aids_file_byte_for_byte():
     path = Path(rulebook.RULEBOOKS) / f"{STANDARD}.json"
-    assert hashlib.sha256(path.read_bytes()).hexdigest().startswith("836899cc6003c3c4")
+    # Line endings normalised: git stores LF; a Windows checkout may hold CRLF. This is the hash of PAPER-AID's
+    # committed backend/app/proposals/rulebooks/ucu-2018-v2.json.
+    normalised = path.read_bytes().replace(bytes([13, 10]), bytes([10]))  # CRLF -> LF
+    assert hashlib.sha256(normalised).hexdigest() == "e7f7203beb6500ab914cd359d4a5c8308af0cdcfd28944ad67de9a96e89242c1"
     book = rulebook.load(STANDARD)
     assert book["institution"] == "Uganda Christian University" and book["words_per_page"] == 250
 
