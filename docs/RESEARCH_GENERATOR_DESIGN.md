@@ -82,3 +82,17 @@ A conversation panel available across the workspace, behind the same AI gate.
 6. AI assistant: API and panel.
 
 Each step keeps the existing suites green, adds its own tests, and changes nothing outside its area.
+
+## 6. Status (6 December 2026, branch `feature/research-generator`)
+
+All six steps are built and tested; nothing is deployed. Without a DeepSeek key, every writing step and the
+assistant answer 503 `AI_NOT_CONFIGURED` and the pages say "AI is not connected yet". Proposals, editing and
+approving a plan, and the sample-size calculator work without AI.
+
+- Pages: Research → **Proposal generator** (`/generator`, `/generator/:id`) and **Assistant** (`/assistant`), a
+  full page rather than a side panel, with conversations listed beside the chat. The assistant cites only papers
+  in the person's library; each marker links to the paper.
+- Switching on: `docs/DEPLOYMENT.md`, "Turning on DeepSeek" (privacy notice first, Cloud Run timeout ≥ 1800 s,
+  spending cap, pilot cohort).
+- Deferred: institution-specific guide profiles, concept notes, one combined export of the whole proposal, and the
+  person's own library papers as generator evidence (today the generator reads registry abstracts it finds itself).

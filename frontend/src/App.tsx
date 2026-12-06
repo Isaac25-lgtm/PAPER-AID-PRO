@@ -19,6 +19,9 @@ const load = {
   editor: () => import("./pages/Editor"),
   research: () => import("./pages/Research"),
   deepResearch: () => import("./pages/DeepResearch"),
+  generator: () => import("./pages/Generator"),
+  generatorProject: () => import("./pages/GeneratorProject"),
+  assistant: () => import("./pages/Assistant"),
   citations: () => import("./pages/CitationTools"),
   account: () => import("./pages/Account"),
   dashboard: () => import("./pages/Dashboard"),
@@ -32,6 +35,9 @@ const DocumentsPage = lazy(load.documents);
 const EditorPage = lazy(load.editor);
 const ResearchPage = lazy(load.research);
 const DeepResearchPage = lazy(load.deepResearch);
+const GeneratorPage = lazy(load.generator);
+const GeneratorProjectPage = lazy(load.generatorProject);
+const AssistantPage = lazy(load.assistant);
 const CitationToolsPage = lazy(load.citations);
 const AccountPage = lazy(load.account);
 const DashboardPage = lazy(load.dashboard);
@@ -46,6 +52,9 @@ const FIRST_SCREEN: [RegExp, () => Promise<unknown>][] = [
   [/^\/documents\/?$/, load.documents],
   [/^\/research\/deep/, load.deepResearch],
   [/^\/research/, load.research],
+  [/^\/generator\/[^/]+/, load.generatorProject],
+  [/^\/generator\/?$/, load.generator],
+  [/^\/assistant/, load.assistant],
   [/^\/discover/, load.discover],
   [/^\/papers\/?$/, load.catalog],
   [/^\/papers\/[^/]+/, load.paper],
@@ -95,6 +104,10 @@ export function App() {
           <Route path="documents" element={<RequireAuth><DocumentsPage /></RequireAuth>} />
           <Route path="research" element={<RequireAuth><ResearchPage /></RequireAuth>} />
           <Route path="research/deep" element={<RequireAuth><DeepResearchPage /></RequireAuth>} />
+          <Route path="generator" element={<RequireAuth><GeneratorPage /></RequireAuth>} />
+          <Route path="generator/:id" element={<RequireAuth><GeneratorProjectPage /></RequireAuth>} />
+          <Route path="assistant" element={<RequireAuth><AssistantPage /></RequireAuth>} />
+          <Route path="assistant/:id" element={<RequireAuth><AssistantPage /></RequireAuth>} />
           <Route path="account" element={<RequireAuth><AccountPage /></RequireAuth>} />
           <Route path="admin" element={<RequireAuth admin><AdminPage /></RequireAuth>} />
           <Route path="*" element={<NotFoundPage />} />
