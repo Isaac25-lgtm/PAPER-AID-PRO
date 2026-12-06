@@ -70,6 +70,11 @@ from app.services import processing  # noqa: E402, F401  registers the inline ru
 from app.services.ai.providers import set_embedder, set_llm  # noqa: E402
 
 TABLES = [
+    "assistant_messages",
+    "assistant_conversations",
+    "generation_evidence",
+    "generation_jobs",
+    "research_projects",
     "audit_events",
     "storage_deletions",
     "closed_accounts",

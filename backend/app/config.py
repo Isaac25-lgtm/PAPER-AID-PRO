@@ -116,6 +116,7 @@ class Settings(BaseSettings):
     rate_limit_ai_per_min: int = 10
     rate_limit_upload_per_hour: int = 30
     rate_limit_deep_research_per_hour: int = 12
+    rate_limit_generation_per_hour: int = 20  # research generator writing steps
 
     @field_validator("database_url")
     @classmethod

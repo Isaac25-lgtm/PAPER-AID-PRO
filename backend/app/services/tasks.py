@@ -36,6 +36,15 @@ def register_inline_runner(runner: JobRunner) -> None:
     _inline_runner = runner
 
 
+_generation_runner: JobRunner | None = None
+
+
+def register_generation_runner(runner: JobRunner) -> None:
+    """The research generator's job runner (app.services.generator.jobs), run inline in development and tests."""
+    global _generation_runner
+    _generation_runner = runner
+
+
 async def _cloud_tasks_token() -> str:
     global _credentials
     if _credentials is None:
@@ -70,24 +79,38 @@ class DispatchUncertain(UpstreamError):
 
 
 async def enqueue_job(job_id: uuid.UUID) -> None:
+    """A paper-processing job (POST /internal/tasks/run-job)."""
+    await _dispatch(job_id, path="/internal/tasks/run-job", prefix="job", runner=_inline_runner, deadline="900s")
+
+
+async def enqueue_generation(job_id: uuid.UUID) -> None:
+    """A research generator job (POST /internal/tasks/run-generation), on the same queue. A chapter takes several
+    model calls, so its delivery may run for Cloud Tasks' maximum of 30 minutes (the Cloud Run request timeout must
+    allow it: see docs/RESEARCH_GENERATOR_DESIGN.md)."""
+    await _dispatch(
+        job_id, path="/internal/tasks/run-generation", prefix="gen", runner=_generation_runner, deadline="1800s"
+    )
+
+
+async def _dispatch(job_id: uuid.UUID, *, path: str, prefix: str, runner: JobRunner | None, deadline: str) -> None:
     settings = get_settings()
     if settings.tasks_backend == "inline":
-        if _inline_runner is None:
+        if runner is None:
             raise RuntimeError("No inline job runner registered")
         # Mimic Cloud Tasks: redeliver while the worker asks for a retry (the worker caps its own attempts).
         for _ in range(INLINE_MAX_DELIVERIES):
-            if await _inline_runner(job_id) != "retry":
+            if await runner(job_id) != "retry":
                 break
         return
 
-    target = settings.tasks_target_url.rstrip("/") + "/internal/tasks/run-job"
+    target = settings.tasks_target_url.rstrip("/") + path
     body = base64.b64encode(json.dumps({"job_id": str(job_id)}).encode()).decode()
     queue = f"projects/{settings.tasks_project}/locations/{settings.tasks_location}/queues/{settings.tasks_queue}"
     payload = {
         "task": {
             # A stable name per job: if a create request's response is lost and it is sent again, Cloud Tasks
             # reports ALREADY_EXISTS instead of queuing the job twice.
-            "name": f"{queue}/tasks/job-{job_id}",
+            "name": f"{queue}/tasks/{prefix}-{job_id}",
             "httpRequest": {
                 "httpMethod": "POST",
                 "url": target,
@@ -98,7 +121,7 @@ async def enqueue_job(job_id: uuid.UUID) -> None:
                     "audience": settings.tasks_target_url.rstrip("/"),
                 },
             },
-            "dispatchDeadline": "900s",
+            "dispatchDeadline": deadline,
         }
     }
     headers = {"Authorization": f"Bearer {await _cloud_tasks_token()}"}

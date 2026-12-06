@@ -64,6 +64,7 @@ ignore = ["S101", "B008", "RUF012", "S311"]
 # kept as PAPER-AID's verbatim calculation (its long formula lines included).
 "app/services/generator/**" = ["RUF001", "RUF002", "RUF003"]
 "app/services/generator/sampling.py" = ["RUF001", "RUF002", "RUF003", "E501"]
+"app/services/generator/prompts.py" = ["RUF001", "RUF002", "RUF003", "E501"]  # prompt prose: line breaks are not meaning
 
 [tool.mypy]
 python_version = "3.12"
@@ -76,6 +77,7 @@ follow_imports = "silent"
 files = [
     "app/services/fuzzy.py",
     "app/services/generator",
+    "app/api/routes/generator.py",
     "app/services/scholarly/spelling.py",
     "app/services/scholarly/identifiers.py",
     "app/services/deep_research.py",

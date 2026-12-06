@@ -487,6 +487,123 @@ class DeepResearchRun(Base):
     __table_args__ = (Index("ix_deep_research_runs_user_created", "user_id", "created_at"),)
 
 
+# ------------------------------------------------------------------------------------ research generator
+class ResearchProject(Base):
+    """A research proposal the generator writes (ported from PAPER-AID, research only): what the student told
+    PaperAid, the plan they approve, and the document the chapters are written into. See
+    docs/RESEARCH_GENERATOR_DESIGN.md."""
+
+    __tablename__ = "research_projects"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    level: Mapped[str] = mapped_column(String(20), nullable=False)  # BACHELORS | PGD | MASTERS | PHD
+    rulebook_id: Mapped[str] = mapped_column(String(60), nullable=False)  # frozen at creation
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)  # ProposalInputs (sent to the model)
+    title_page: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # never sent to a model
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # ProposalPlan
+    # none: no plan yet; draft: the student may edit it; approved: chapters may be written from it.
+    plan_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    plan_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    plan_review: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # outcome, objections
+    # The document the chapters are written into (an ordinary document: the editor, citations, exports apply).
+    document_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"))
+    # Per written section: its chapter, heading and the decision hashes it was written from (staleness).
+    sections: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (Index("ix_research_projects_user_updated", "user_id", "updated_at"),)
+
+
+class GenerationJob(Base):
+    """One generation step of a research project (plan, chapter or revision), run in the background with a lease and
+    a fencing token, like processing_jobs. At most one active job per project."""
+
+    __tablename__ = "generation_jobs"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("research_projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # plan | chapter | revise
+    chapter: Mapped[int | None] = mapped_column(Integer)
+    request: Mapped[str] = mapped_column(Text, default="", nullable=False)  # "Ask for changes", the student's words
+    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)  # queued|running|succeeded|failed
+    stage: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    warnings: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_generation_jobs_project", "project_id", "created_at"),
+        Index(
+            "uq_generation_jobs_active_project",
+            "project_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+
+class GenerationEvidence(Base):
+    """A piece of evidence a research project may cite: a statement, the source's own words, and the paper it comes
+    from. Writers cite it only by token (E + six hex digits); assembly turns each token into a real citation."""
+
+    __tablename__ = "generation_evidence"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("research_projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(String(7), primary_key=True)
+    paper_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("papers.id", ondelete="SET NULL"))
+    chapter: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    need: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    statement: Mapped[str] = mapped_column(Text, nullable=False)
+    passage: Mapped[str] = mapped_column(Text, nullable=False)  # the source's own words
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # title, authors, year, doi
+    usable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+
+class AssistantConversation(Base):
+    """A conversation with the AI assistant (chatbot). Private to its owner; removed with the account."""
+
+    __tablename__ = "assistant_conversations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (Index("ix_assistant_conversations_user_updated", "user_id", "updated_at"),)
+
+
+class AssistantMessage(Base):
+    __tablename__ = "assistant_messages"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user | assistant
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # For an assistant answer: the library papers it cited (ids), checked by the grounding rules.
+    citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (Index("ix_assistant_messages_conversation", "conversation_id", "created_at"),)
+
+
 # ------------------------------------------------------------------------------------------- operational
 class RateLimitBucket(Base):
     __tablename__ = "rate_limit_buckets"

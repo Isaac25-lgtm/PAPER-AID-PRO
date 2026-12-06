@@ -1,0 +1,211 @@
+"""The code checks that keep a generated proposal honest, ported from PAPER-AID (`app/proposals/evidence.py`). Code
+measures; the reviewer model judges in context. What code finds here is always sent back for repair, and what is still
+wrong after repair is either removed (an untraceable citation) or reported to the student as a warning.
+
+- A citation is only a token for evidence PaperAid read and confirmed (⟦E1a2b3c⟧); a typed citation, an unknown token
+  or a narrative token (PaperAid Pro prints citations after the clause) is a problem.
+- A figure must come from the evidence cited in the same paragraph, or from the student's own plan and inputs, in the
+  same unit; years, small counts and the document's own section numbers are not statistics.
+- The planned study is written in the future tense.
+- A gap is never stated as "no study exists": a search cannot show that."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+TOKEN = re.compile(r"⟦(E[0-9a-f]{6})(\|n)?⟧")
+ANY_TOKEN = re.compile(r"⟦[^⟧]*⟧")
+TYPED_CITATION = re.compile(
+    r"\([A-Z][^()]{0,80}?,\s*(?:19|20)\d{2}[a-z]?(?:,\s*p+\.\s*\d+)?\)|\b[A-Z][A-Za-z'’-]+(?:\s+et\s+al\.)?\s+\((?:19|20)\d{2}[a-z]?\)"
+)
+FIGURE = re.compile(r"(?<![\w.])[-+−]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|(?<![\w.])[-+−]?\d+(?:\.\d+)?%?")
+PAST_TENSE = re.compile(
+    r"\b(?:this|the present|the current|the proposed) (?:study|research) "
+    r"(?:was|were|found|used|employed|collected|showed|revealed|established|adopted)\b"
+    r"|\bdata (?:was|were) (?:collected|analysed|analyzed|gathered|obtained|coded|entered)\b"
+    r"|\b(?:respondents|participants|interviewees) were (?:selected|sampled|interviewed|recruited|asked)\b"
+    r"|\bthe researcher (?:used|collected|administered|obtained|sought|selected|interviewed)\b",
+    re.I,
+)
+# "Section 1.9", "Table 3.2", "Chapter 2": numbers that point inside the document, not statistics.
+REFERENCE = re.compile(
+    r"\b(?:sections?|sub-?sections?|chapters?|tables?|figures?|appendix|appendices|annex(?:es)?|equations?|objectives?|"
+    r"questions?|hypothes[ie]s|steps?|phases?|pages?|items?|§)\s*(?:\d+(?:\.\d+)*|[A-Z])"
+    r"(?:\s*(?:and|to|–|-)\s*\d+(?:\.\d+)*)?",
+    re.IGNORECASE,
+)
+_UNIT_AFTER = re.compile(
+    r"\s?(percentage points?|pp|per\s?cent|days?|weeks?|months?|years?|hours?|minutes?|mg|kg|g|ml|cm|mm|km|times|fold|"
+    r"ugx|kes|tzs|usd|eur|gbp|shillings?|dollars?|euros?|pounds?)\b",
+    re.IGNORECASE,
+)
+_UNIT_BEFORE = re.compile(r"(us\$|\$|usd|ugx|ushs?|kes|ksh|tzs|€|eur|£|gbp)\s?$", re.IGNORECASE)
+_UNIT_NAMES = {
+    "percentage point": "pp", "percentage points": "pp", "per cent": "%", "percent": "%", "day": "days",
+    "week": "weeks", "month": "months", "year": "years", "hour": "hours", "minute": "minutes", "fold": "times",
+    "us$": "usd", "$": "usd", "dollar": "usd", "dollars": "usd", "ush": "ugx", "ushs": "ugx", "shilling": "shillings",
+    "ksh": "kes", "€": "eur", "euro": "eur", "euros": "eur", "£": "gbp", "pound": "gbp", "pounds": "gbp",
+}  # fmt: skip
+_PER_CENT = re.compile(r"(?<=\d)\s?(?:per\s?cent|percent)\b", re.IGNORECASE)
+_KIND = r"(?:prior\s+|previous\s+|existing\s+|known\s+|published\s+|empirical\s+)?"
+ABSOLUTE_GAP = re.compile(
+    r"\b(?:uninvestigated|unstudied|unresearched"
+    r"|(?:has|have|had)\s+(?:never|not yet|yet to)\s+(?:been\s+|be\s+)?(?:studied|investigated|researched)"
+    rf"|no\s+{_KIND}(?:study|studies|research|evidence|literature)\s+(?:has|have|exists?|is available|are available)"
+    rf"|there\s+(?:is|are|exists?)\s+no\s+{_KIND}(?:(?:study|studies|research|literature)\s+(?:on|about|into|that|which"
+    r"|examining|addressing|available|regarding|concerning|to date)"
+    r"|evidence\s+(?:on|about|regarding|concerning))"
+    r"|(?:evidence|research|studies|literature)\b[^.;!?]{0,80}?\b(?:completely|entirely|totally|wholly|altogether)\s+"
+    r"(?:lacking|absent|missing))\b",
+    re.I,
+)
+_HEDGED = re.compile(r"\b(?:largely|relatively|comparatively|mostly|somewhat|partly|little)\s+$", re.I)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What the checks need of an evidence item."""
+
+    id: str
+    statement: str
+    passage: str
+
+
+def cited_ids(text: str) -> list[str]:
+    return [m.group(1) for m in TOKEN.finditer(text)]
+
+
+def citation_problems(text: str, usable: set[str]) -> list[str]:
+    problems = []
+    for token in ANY_TOKEN.findall(text):
+        match = TOKEN.fullmatch(token)
+        if match is None:
+            problems.append(f"{token} is not a valid citation token.")
+        elif match.group(1) not in usable:
+            problems.append(f"{token} cites evidence that is not in the confirmed evidence library.")
+        elif match.group(2):
+            problems.append(
+                f"{token} makes an author the subject of the sentence; rewrite so the citation follows the clause."
+            )
+    for typed in TYPED_CITATION.findall(ANY_TOKEN.sub(" ", text)):
+        problems.append(f"'{typed}' is a citation typed by hand; cite only with evidence tokens.")
+    return problems
+
+
+def _quantity_key(value: str) -> str:
+    """Equivalent decimal spelling, preserving sign and percent units. No rounding."""
+    percent = "%" if value.endswith("%") else ""
+    raw = value.removesuffix("%").replace("−", "-").lstrip("+")
+    sign = "-" if raw.startswith("-") else ""
+    whole, _, fraction = raw.lstrip("-").partition(".")
+    whole, fraction = whole.lstrip("0") or "0", fraction.rstrip("0")
+    return sign + whole + ("." + fraction if fraction else "") + percent
+
+
+def _plain_figure(figure: str) -> bool:
+    """Years, small counts and section numbers are not statistics that need a source."""
+    value = figure.rstrip("%")
+    if value.startswith(("-", "−")) or figure.endswith("%"):
+        return False
+    try:
+        number = float(value)
+    except ValueError:
+        return True
+    if "." not in value and 1900 <= number <= 2100:
+        return True
+    return number <= 12 and number == int(number)
+
+
+def _unit_of(text: str, match: re.Match[str]) -> str:
+    after = _UNIT_AFTER.match(text, match.end())
+    before = _UNIT_BEFORE.search(text[max(0, match.start() - 6) : match.start()])
+    raw = (after.group(1) if after else before.group(1) if before else "").lower()
+    raw = re.sub(r"\s+", " ", raw)
+    return _UNIT_NAMES.get(raw, raw)
+
+
+def _figure_units(text: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for match in FIGURE.finditer(text):
+        out.setdefault(_quantity_key(match.group(0).replace(",", "")), set()).add(_unit_of(text, match))
+    return out
+
+
+def _percent(text: str) -> str:
+    return _PER_CENT.sub("%", text)
+
+
+def figure_problems(paragraph: str, library: Mapping[str, Evidence], allowed_text: str) -> list[str]:
+    """Figures must come from the evidence cited in the same paragraph, or from the student's own inputs and plan
+    (`allowed_text`), and in the same unit ("12 days" never licenses "12 months")."""
+    paragraph, allowed_text = _percent(paragraph), _percent(allowed_text)
+    cited = [library[i] for i in cited_ids(paragraph) if i in library]
+    sources = _percent(" ".join([allowed_text, *(f"{item.passage} {item.statement}" for item in cited)]))
+    quantities = {_quantity_key(f.replace(",", "")) for f in FIGURE.findall(sources)}
+    known_units = _figure_units(sources)
+    text = REFERENCE.sub(" ", ANY_TOKEN.sub(" ", paragraph))
+    problems: list[str] = []
+    for match in FIGURE.finditer(text):
+        figure = match.group(0).replace(",", "")
+        key, unit = _quantity_key(figure), _unit_of(text, match)
+        if not unit and _plain_figure(figure):
+            continue  # a year or a small count, written bare
+        if key not in quantities:
+            shown = f"{figure} {unit}".strip()
+            problems.append(f"The figure {shown} is not in the evidence cited in this paragraph or in the plan.")
+            continue
+        explicit = known_units.get(key, set()) - {""}
+        if unit and explicit and unit not in explicit:
+            problems.append(
+                f"The figure {figure} {unit} is in the cited evidence only as {figure} {' or '.join(sorted(explicit))}."
+            )
+    return list(dict.fromkeys(problems))
+
+
+def tense_problems(text: str) -> list[str]:
+    return [
+        f"'{m.group(0)}' describes the planned study as already done; use the future tense."
+        for m in PAST_TENSE.finditer(text)
+    ]
+
+
+def gap_problems(text: str) -> list[str]:
+    problems = []
+    for match in ABSOLUTE_GAP.finditer(text):
+        if _HEDGED.search(text[max(0, match.start() - 30) : match.start()]):
+            continue  # "remains largely unstudied" is a limit, not an absolute
+        problems.append(
+            f"'{match.group(0)}' states that research does not exist; state it as a limit of the evidence found."
+        )
+    return problems
+
+
+def section_problems(
+    paragraphs: list[str], library: Mapping[str, Evidence], allowed_text: str, *, planned_study: bool
+) -> list[str]:
+    """Every code problem in a section, in paragraph order. `planned_study`: the section describes what the study
+    will do (Chapter Three, and the plan-owned parts of Chapter One), so the future-tense rule applies."""
+    usable = set(library)
+    problems: list[str] = []
+    for paragraph in paragraphs:
+        problems += citation_problems(paragraph, usable)
+        problems += figure_problems(paragraph, library, allowed_text)
+        problems += gap_problems(paragraph)
+        if planned_study:
+            problems += tense_problems(paragraph)
+    return list(dict.fromkeys(problems))
+
+
+def strip_untraceable(paragraph: str, usable: set[str]) -> str:
+    """Last resort after repair: remove tokens for evidence that is not usable and citations typed by hand. A
+    narrative token keeps its evidence and becomes a parenthetical one."""
+
+    def token(match: re.Match[str]) -> str:
+        found = TOKEN.fullmatch(match.group(0))
+        return f"⟦{found.group(1)}⟧" if found and found.group(1) in usable else ""
+
+    cleaned = ANY_TOKEN.sub(token, paragraph)
+    cleaned = TYPED_CITATION.sub("", cleaned)
+    return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s{2,}", " ", cleaned)).strip()
