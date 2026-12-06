@@ -14,7 +14,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "production"]
-AIProvider = Literal["anthropic", "openai", "gemini", "none"]
+AIProvider = Literal["anthropic", "openai", "gemini", "deepseek", "none"]
 EmbeddingProvider = Literal["openai", "gemini", "none"]
 
 
@@ -87,6 +87,11 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     gemini_api_key: str = ""
+    deepseek_api_key: str = ""
+    # DeepSeek (owner decision, December 2026: every AI feature). AI_MODEL is the everyday model (default
+    # deepseek-flash); AI_REASONING_MODEL, when set, takes planning and review (e.g. deepseek-v4-pro).
+    ai_reasoning_model: str = ""
+    deepseek_thinking: bool = True  # DeepSeek's thinking mode; its reasoning text is never shown or stored
     embedding_provider: EmbeddingProvider = "none"
     embedding_model: str = ""
     embedding_dimensions: int = Field(default=1536, frozen=True)  # fixed by the pgvector column
@@ -159,6 +164,7 @@ class Settings(BaseSettings):
             "anthropic": self.anthropic_api_key,
             "openai": self.openai_api_key,
             "gemini": self.gemini_api_key,
+            "deepseek": self.deepseek_api_key,
         }.get(self.ai_provider, "")
         return self.ai_provider != "none" and bool(key)
 

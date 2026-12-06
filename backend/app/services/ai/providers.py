@@ -4,6 +4,9 @@
   `output_config.format`, server-side refusal fallback enabled (`fallbacks="default"`).
 - OpenAI / Gemini: their public REST APIs over httpx. These require AI_MODEL / EMBEDDING_MODEL to be set
   explicitly (no guessed defaults).
+- DeepSeek (owner decision, December 2026: every AI feature): its OpenAI-format REST API over httpx,
+  `deepseek-flash` by default. It has JSON mode but no strict schema, so the schema goes in the system prompt
+  and every answer is validated, with one retry for a blank or invalid answer.
 
 Nothing here fabricates output: if no provider is configured, callers get AINotConfigured (HTTP 503).
 """
@@ -125,12 +128,12 @@ class AnthropicLLM:
         return _parse(schema, text), model
 
 
-async def _post_json(url: str, body: dict[str, Any], headers: dict[str, str]) -> Any:
+async def _post_json(url: str, body: dict[str, Any], headers: dict[str, str], seconds: float = 120) -> Any:
     """POST to a model provider over plain HTTP. Every failure leaves as an application error (Deep Research audit
     F06): transport problems as UpstreamError, refusals of service as RateLimited/UpstreamError, and a body that is
     not JSON as AIOutputInvalid. Nothing provider-specific escapes to callers."""
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=seconds) as client:
             response = await client.post(url, json=body, headers=headers)
     except httpx.HTTPError as exc:
         raise UpstreamError("Could not reach the AI provider.") from exc
@@ -248,6 +251,77 @@ class GeminiLLM:
         return _parse(schema, text), self.model
 
 
+# ------------------------------------------------------------------------------------------------- DeepSeek
+DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
+DEEPSEEK_TIMEOUT_SECONDS = 600.0  # long sections with thinking take minutes
+
+
+class DeepSeekLLM:
+    """DeepSeek's chat completions (api-docs.deepseek.com, checked December 2026): OpenAI format, thinking on by
+    default with `reasoning_effort`, the reasoning in `reasoning_content` (never kept), JSON via
+    `response_format: json_object` with the shape described in the prompt. A blank or invalid JSON answer is
+    asked for once more, then discarded (AIOutputInvalid): nothing is repaired by guessing."""
+
+    url = "https://api.deepseek.com/chat/completions"
+
+    def __init__(self, api_key: str, model: str, effort: str, thinking: bool) -> None:
+        self.model = model or DEEPSEEK_DEFAULT_MODEL
+        self._headers = {"Authorization": f"Bearer {api_key}"}
+        self._effort = effort
+        self._thinking = thinking
+
+    def _body(self, system: str, prompt: str, max_tokens: int, json_mode: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            "thinking": {"type": "enabled" if self._thinking else "disabled"},
+        }
+        if self._thinking:
+            body["reasoning_effort"] = self._effort
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+    async def _complete(self, body: dict[str, Any]) -> tuple[str, str]:
+        data = await _post_json(self.url, body, self._headers, seconds=DEEPSEEK_TIMEOUT_SECONDS)
+        try:
+            choice = data["choices"][0]
+            finish = choice.get("finish_reason")
+            content = choice["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise _malformed(exc) from exc
+        if finish == "length":
+            raise AIOutputInvalid("The AI response was cut off before it finished; it was discarded.")
+        if finish == "content_filter":
+            raise AIRefused("The AI model declined to answer this request.")
+        if finish == "insufficient_system_resource":
+            raise UpstreamError("The AI provider is overloaded. Please retry shortly.")
+        return content, data.get("model", self.model)
+
+    async def generate_text(self, *, system: str, prompt: str, max_tokens: int) -> LLMResult:
+        text, model = await self._complete(self._body(system, prompt, max_tokens, json_mode=False))
+        return LLMResult(text=text.strip(), model=model)
+
+    async def generate_json(self, *, system: str, prompt: str, schema: type[T], max_tokens: int) -> tuple[T, str]:
+        shape = json.dumps(_strict_schema(schema), separators=(",", ":"))
+        guided = (
+            f"{system}\n\nAnswer with one JSON object only (json), no other text. It must match this JSON schema "
+            f"exactly: every property present, no others.\n{shape}"
+        )
+        body = self._body(guided, prompt, max_tokens, json_mode=True)
+        for attempt in range(2):
+            content, model = await self._complete(body)
+            if content.strip():
+                try:
+                    return schema.model_validate_json(content), model
+                except ValidationError:
+                    log.warning("deepseek.invalid_json", extra={"attempt": attempt})
+            else:
+                log.warning("deepseek.blank_json", extra={"attempt": attempt})
+        raise AIOutputInvalid("The AI response did not match the expected structure and was discarded.")
+
+
 # --------------------------------------------------------------------------------------------- factories
 _llm_override: LLM | None = None
 
@@ -273,7 +347,20 @@ def get_llm(feature: str = "This feature") -> LLM:
         return AnthropicLLM(s.anthropic_api_key, s.ai_model, s.ai_effort)
     if s.ai_provider == "openai":
         return OpenAILLM(s.openai_api_key, s.ai_model)
+    if s.ai_provider == "deepseek":
+        return DeepSeekLLM(s.deepseek_api_key, s.ai_model, s.ai_effort, s.deepseek_thinking)
     return GeminiLLM(s.gemini_api_key, s.ai_model)
+
+
+def get_reasoning_llm(feature: str = "This feature") -> LLM:
+    """The model for planning and review. With DeepSeek and AI_REASONING_MODEL set (e.g. deepseek-v4-pro), that
+    model; otherwise the everyday one (get_llm)."""
+    if _llm_override is not None:
+        return _llm_override
+    s = get_settings()
+    if s.ai_enabled and s.ai_provider == "deepseek" and s.ai_reasoning_model:
+        return DeepSeekLLM(s.deepseek_api_key, s.ai_reasoning_model, s.ai_effort, s.deepseek_thinking)
+    return get_llm(feature)
 
 
 class Embedder(Protocol):
