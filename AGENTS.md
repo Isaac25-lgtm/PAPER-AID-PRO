@@ -68,4 +68,6 @@ npm ci && npx tsc -b --noEmit && npx vitest run && npx vite build
   `docs/PAPERAID_V2_RESEARCH_GENERATOR_AUDIT.md` → `docs/RESEARCH_GENERATOR_AUDIT_RESPONSE.md` (branch
   `feature/research-generator`; brief: `docs/AUDIT_BRIEF.md`);
   `docs/PAPERAID_V2_RESEARCH_GENERATOR_SYSTEM_REAUDIT.md` → `docs/RESEARCH_GENERATOR_SYSTEM_REAUDIT_RESPONSE.md`
-  (branch `fix/research-generator-audit`).
+  (branch `fix/research-generator-audit`); `docs/PAPERAID_V2_PAPERAID_AI_RELEASE_AUDIT.md` →
+  `docs/PAPERAID_AI_RELEASE_AUDIT_RESPONSE.md` (brief: `docs/AUDIT_BRIEF.md`; scope `468b184..main`, the live release
+  and the floating PaperAid AI chat).
