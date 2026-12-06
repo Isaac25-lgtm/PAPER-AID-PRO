@@ -88,7 +88,10 @@ DIGEST="$("$GCLOUD" artifacts docker images describe "$IMAGE" --project "$PROJEC
 [[ "$DIGEST" == sha256:* ]] || { echo "Could not resolve the digest of $IMAGE" >&2; exit 1; }
 IMAGE_REF="$REPO/paperaid-api@$DIGEST"
 
-echo "3/6 migrate (expand-only; the running revision keeps working)"
+# The running revision keeps serving requests, but its /ready reports 503 (schema ahead of its code) from here until
+# step 6 promotes the new revision; /health stays 200. The migration waits at most 5 s for a lock (lock_timeout),
+# then fails without applying anything: run the release again (audit RG08).
+echo "3/6 migrate (expand-only; the running revision keeps serving)"
 "$GCLOUD" run jobs update "$MIGRATE_JOB" --project "$PROJECT" --region "$REGION" --image "$IMAGE_REF" --quiet
 "$GCLOUD" run jobs execute "$MIGRATE_JOB" --project "$PROJECT" --region "$REGION" --wait
 

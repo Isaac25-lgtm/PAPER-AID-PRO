@@ -60,6 +60,11 @@ ignore = ["S101", "B008", "RUF012", "S311"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]
 "alembic/**" = ["E501", "S608"]  # migrations build SQL from module constants only
+# The research generator prints formulas and typographic quotes (−, ×, χ², ≈, “ ”) on purpose, and sampling.py is
+# kept as PAPER-AID's verbatim calculation (its long formula lines included).
+"app/services/generator/**" = ["RUF001", "RUF002", "RUF003"]
+"app/services/generator/sampling.py" = ["RUF001", "RUF002", "RUF003", "E501"]
+"app/services/generator/prompts.py" = ["RUF001", "RUF002", "RUF003", "E501"]  # prompt prose: line breaks are not meaning
 
 [tool.mypy]
 python_version = "3.12"
@@ -71,6 +76,11 @@ warn_unused_ignores = true
 follow_imports = "silent"
 files = [
     "app/services/fuzzy.py",
+    "app/services/generator",
+    "app/api/routes/generator.py",
+    "app/services/assistant.py",
+    "app/services/privacy.py",
+    "app/api/routes/assistant.py",
     "app/services/scholarly/spelling.py",
     "app/services/scholarly/identifiers.py",
     "app/services/deep_research.py",

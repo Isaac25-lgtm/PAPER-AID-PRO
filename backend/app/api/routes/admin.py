@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, Query, Response
 from sqlalchemy import func, select
 
 from app.api.deps import DB, AppSettings
+from app.config import get_settings
 from app.db.models import (
     AuditEvent,
     Document,
@@ -27,6 +28,7 @@ from app.errors import NotFound, ValidationFailed
 from app.schemas import AdminUserOut, AdminUserUpdate, JobOut, MaintenanceOut, StatsOut
 from app.security.auth import AdminUser
 from app.services import processing
+from app.services.generator import jobs as generator_jobs
 from app.services.maintenance import delete_now_or_later, run_maintenance, schedule_deletion
 from app.services.tasks import verify_task_request
 
@@ -163,6 +165,21 @@ async def run_job(body: dict[str, str], authorization: Annotated[str | None, Hea
         raise ValidationFailed("Invalid job id.") from exc
     outcome = await processing.run_job(job_id)
     return Response(status_code=503 if outcome == processing.Outcome.RETRY else 204)
+
+
+@internal.post("/tasks/run-generation", status_code=204)
+async def run_generation(body: dict[str, str], authorization: Annotated[str | None, Header()] = None) -> Response:
+    """Cloud Tasks delivery endpoint for research generator steps (OIDC-authenticated like run-job). 503 asks Cloud
+    Tasks to deliver again; the worker caps its own attempts."""
+    settings = get_settings()
+    audience = settings.tasks_generation_target_url or settings.tasks_target_url
+    await asyncio.to_thread(verify_task_request, authorization, audience)
+    try:
+        job_id = uuid.UUID(body.get("job_id", ""))
+    except ValueError as exc:
+        raise ValidationFailed("Invalid job id.") from exc
+    outcome = await generator_jobs.run_generation(job_id)
+    return Response(status_code=503 if outcome == "retry" else 204)
 
 
 @internal.post("/maintenance", response_model=MaintenanceOut)

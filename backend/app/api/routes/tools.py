@@ -33,6 +33,7 @@ from app.services.citations.csl import STYLES, format_citations
 from app.services.citations.verify import verify_references
 from app.services.documents import get_owned_document
 from app.services.papers import get_papers_for_user, to_csl_json, work_to_csl_json
+from app.services.privacy import redaction_for
 from app.services.scholarly.aggregator import resolve_identifier
 from app.services.scholarly.identifiers import parse_identifier
 from app.services.scholarly.models import ScholarlyWork
@@ -265,7 +266,12 @@ async def rewrite(body: RewriteRequest, db: DB, user: AIUser, settings: AppSetti
     await enforce_rate_limit(
         db, key=f"ai:{user.id}", limit=settings.rate_limit_ai_per_min, window_seconds=60, action="AI requests"
     )
-    return TextResult(**await ai_features.rewrite_text(body.text, body.mode, body.context))
+    # Title-page details never reach the provider (re-audit S01); no transaction is held while it works (S14).
+    private = await redaction_for(db, user.id)
+    await db.commit()
+    context = private.redact(body.context) if body.context else None
+    result = await ai_features.rewrite_text(private.redact(body.text), body.mode, context)
+    return TextResult(**{**result, "text": private.restore(result["text"])})
 
 
 @router.post("/ai/complete", response_model=TextResult, tags=["ai"])
@@ -280,4 +286,9 @@ async def complete(body: CompleteRequest, db: DB, user: AIUser, settings: AppSet
         action="autocomplete",
     )
     doc = await get_owned_document(db, body.document_id, user)
-    return TextResult(**await ai_features.continue_text(body.preceding_text, doc.doc_type.value, doc.title))
+    doc_type, title = doc.doc_type.value, doc.title
+    # Title-page details never reach the provider (re-audit S01); no transaction is held while it works (S14).
+    private = await redaction_for(db, user.id)
+    await db.commit()
+    result = await ai_features.continue_text(private.redact(body.preceding_text), doc_type, private.redact(title))
+    return TextResult(**{**result, "text": private.restore(result["text"])})

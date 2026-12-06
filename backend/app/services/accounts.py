@@ -28,6 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import (
+    AssistantConversation,
+    AssistantMessage,
     ClosedAccount,
     Collection,
     CollectionPaper,
@@ -37,11 +39,15 @@ from app.db.models import (
     Document,
     DocumentCitation,
     DocumentRevision,
+    DocumentSource,
+    GenerationEvidence,
+    GenerationJob,
     LibraryItem,
     Message,
     Paper,
     PaperAuthor,
     PaperVisibility,
+    ResearchProject,
     StorageDeletion,
     User,
 )
@@ -399,6 +405,15 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                     .order_by(DocumentCitation.created_at)
                 )
             ).all()
+            # Papers attached to the document (its source list), cited or not (re-audit S12).
+            attached = (
+                await db.execute(
+                    select(DocumentSource.paper_id, Paper.title)
+                    .join(Paper, Paper.id == DocumentSource.paper_id)
+                    .where(DocumentSource.document_id == doc.id, visible)
+                    .order_by(DocumentSource.added_at)
+                )
+            ).all()
             write_json(
                 f"documents/{doc.id}.json",
                 {
@@ -423,6 +438,7 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                         }
                         for c, title in citations
                     ],
+                    "sources": [{"paper_id": paper_id, "paper_title": title} for paper_id, title in attached],
                 },
             )
             revisions = (
@@ -508,6 +524,110 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                 f"research/deep/{run.id}.json",
                 {**report, "searches": report["queries"], "at": report["created_at"]},
             )
+        # Research proposals the generator wrote: what the person told PaperAid, the plan, the evidence it could
+        # cite and every generation step (the chapters themselves are in documents/).
+        projects = list(
+            (
+                await db.execute(
+                    select(ResearchProject)
+                    .where(ResearchProject.user_id == user.id)
+                    .order_by(ResearchProject.created_at)
+                )
+            ).scalars()
+        )
+        for project in projects:
+            evidence = (
+                await db.execute(select(GenerationEvidence).where(GenerationEvidence.project_id == project.id))
+            ).scalars()
+            steps = (
+                await db.execute(
+                    select(GenerationJob)
+                    .where(GenerationJob.project_id == project.id)
+                    .order_by(GenerationJob.created_at)
+                )
+            ).scalars()
+            write_json(
+                f"proposals/{project.id}.json",
+                {
+                    "id": project.id,
+                    "title": project.title,
+                    "level": project.level,
+                    "guide": project.rulebook_id,
+                    "inputs": project.inputs,
+                    "title_page": project.title_page,
+                    "plan": project.plan,
+                    "plan_status": project.plan_status,
+                    "plan_version": project.plan_version,
+                    "plan_review": project.plan_review,
+                    # Per chapter: its document (in documents/) and each section's text and decision stamps.
+                    "chapters": project.sections,
+                    "evidence": [
+                        {
+                            "id": e.id,
+                            "paper_id": e.paper_id,
+                            "chapter": e.chapter,
+                            "identity": e.identity,
+                            "statement": e.statement,
+                            "passage": e.passage,
+                            "source": e.source,
+                        }
+                        for e in evidence
+                    ],
+                    "steps": [
+                        {
+                            "id": j.id,
+                            "kind": j.kind,
+                            "chapter": j.chapter,
+                            "request": j.request,
+                            "status": j.status,
+                            "error": j.error,
+                            "warnings": j.warnings,
+                            "usage": j.usage,
+                            "result": j.result,
+                            "at": j.created_at,
+                            "finished_at": j.finished_at,
+                        }
+                        for j in steps
+                    ],
+                    "created_at": project.created_at,
+                },
+            )
+        chats = list(
+            (
+                await db.execute(
+                    select(AssistantConversation)
+                    .where(AssistantConversation.user_id == user.id)
+                    .order_by(AssistantConversation.created_at)
+                )
+            ).scalars()
+        )
+        for chat in chats:
+            said = (
+                await db.execute(
+                    select(AssistantMessage)
+                    .where(AssistantMessage.conversation_id == chat.id)
+                    .order_by(AssistantMessage.created_at)
+                )
+            ).scalars()
+            write_json(
+                f"assistant/{chat.id}.json",
+                {
+                    "id": chat.id,
+                    "title": chat.title,
+                    "messages": [
+                        {
+                            "id": m.id,
+                            "role": m.role,
+                            "content": m.content,
+                            "citations": m.citations,
+                            "model": m.model,
+                            "client_id": m.client_id,
+                            "at": m.created_at,
+                        }
+                        for m in said
+                    ],
+                },
+            )
         write("README.txt", README)
         archive.writestr(
             "manifest.json",
@@ -523,6 +643,9 @@ README = (
     "documents/: each document as Word and as structured JSON with its citation records, plus its version history "
     "(*.history.json)\n"
     "research/: your research conversations; research/deep/: your Deep research reports and the sources found\n"
+    "proposals/: research proposals PaperAid generated for you: your details, the plan, each chapter's sections, the\n"
+    "  evidence and each step with what it used and produced (the chapters are in documents/)\n"
+    "assistant/: your conversations with the AI assistant\n"
     "uploads/: every PDF you uploaded\n"
     "consents.json: what you agreed to and when\n"
     "manifest.json: every file in this archive and any that could not be included\n"

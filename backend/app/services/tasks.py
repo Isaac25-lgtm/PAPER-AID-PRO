@@ -36,6 +36,15 @@ def register_inline_runner(runner: JobRunner) -> None:
     _inline_runner = runner
 
 
+_generation_runner: JobRunner | None = None
+
+
+def register_generation_runner(runner: JobRunner) -> None:
+    """The research generator's job runner (app.services.generator.jobs), run inline in development and tests."""
+    global _generation_runner
+    _generation_runner = runner
+
+
 async def _cloud_tasks_token() -> str:
     global _credentials
     if _credentials is None:
@@ -70,24 +79,75 @@ class DispatchUncertain(UpstreamError):
 
 
 async def enqueue_job(job_id: uuid.UUID) -> None:
+    """A paper-processing job (POST /internal/tasks/run-job)."""
+    settings = get_settings()
+    await _dispatch(
+        job_id,
+        path="/internal/tasks/run-job",
+        name=f"job-{job_id}",
+        runner=_inline_runner,
+        deadline="900s",
+        queue_name=settings.tasks_queue,
+        base_url=settings.tasks_target_url,
+    )
+
+
+def generation_queue_ready() -> bool:
+    """Generator steps never share paper processing's queue on Cloud Tasks (audit RG04, re-audit S08)."""
     settings = get_settings()
     if settings.tasks_backend == "inline":
-        if _inline_runner is None:
+        return True
+    queue = settings.tasks_generation_queue
+    return bool(queue) and queue != settings.tasks_queue
+
+
+async def enqueue_generation(job_id: uuid.UUID, *, redispatch: bool = False) -> None:
+    """A research generator step (POST /internal/tasks/run-generation) on the generator's own queue and, if set, its
+    own worker service. A step may run for Cloud Tasks' maximum of 30 minutes; the worker stops itself well before.
+    `redispatch` (the recovery sweep): a new task name, since a used name cannot be reused for about an hour."""
+    settings = get_settings()
+    if not generation_queue_ready():
+        raise DispatchRejected("The proposal generator's queue is not configured.")
+    suffix = f"-{uuid.uuid4().hex[:8]}" if redispatch else ""
+    await _dispatch(
+        job_id,
+        path="/internal/tasks/run-generation",
+        name=f"gen-{job_id}{suffix}",
+        runner=_generation_runner,
+        deadline="1800s",
+        queue_name=settings.tasks_generation_queue,
+        base_url=settings.tasks_generation_target_url or settings.tasks_target_url,
+    )
+
+
+async def _dispatch(
+    job_id: uuid.UUID,
+    *,
+    path: str,
+    name: str,
+    runner: JobRunner | None,
+    deadline: str,
+    queue_name: str,
+    base_url: str,
+) -> None:
+    settings = get_settings()
+    if settings.tasks_backend == "inline":
+        if runner is None:
             raise RuntimeError("No inline job runner registered")
         # Mimic Cloud Tasks: redeliver while the worker asks for a retry (the worker caps its own attempts).
         for _ in range(INLINE_MAX_DELIVERIES):
-            if await _inline_runner(job_id) != "retry":
+            if await runner(job_id) != "retry":
                 break
         return
 
-    target = settings.tasks_target_url.rstrip("/") + "/internal/tasks/run-job"
+    target = base_url.rstrip("/") + path
     body = base64.b64encode(json.dumps({"job_id": str(job_id)}).encode()).decode()
-    queue = f"projects/{settings.tasks_project}/locations/{settings.tasks_location}/queues/{settings.tasks_queue}"
+    queue = f"projects/{settings.tasks_project}/locations/{settings.tasks_location}/queues/{queue_name}"
     payload = {
         "task": {
             # A stable name per job: if a create request's response is lost and it is sent again, Cloud Tasks
             # reports ALREADY_EXISTS instead of queuing the job twice.
-            "name": f"{queue}/tasks/job-{job_id}",
+            "name": f"{queue}/tasks/{name}",
             "httpRequest": {
                 "httpMethod": "POST",
                 "url": target,
@@ -95,10 +155,10 @@ async def enqueue_job(job_id: uuid.UUID) -> None:
                 "body": body,
                 "oidcToken": {
                     "serviceAccountEmail": settings.tasks_service_account,
-                    "audience": settings.tasks_target_url.rstrip("/"),
+                    "audience": base_url.rstrip("/"),
                 },
             },
-            "dispatchDeadline": "900s",
+            "dispatchDeadline": deadline,
         }
     }
     headers = {"Authorization": f"Bearer {await _cloud_tasks_token()}"}
@@ -127,8 +187,9 @@ async def enqueue_job(job_id: uuid.UUID) -> None:
 _oidc_request = google.auth.transport.requests.Request(session=requests.Session())
 
 
-def verify_task_request(authorization: str | None) -> None:
-    """Only Cloud Tasks (our service account, our audience) may call the internal job endpoint."""
+def verify_task_request(authorization: str | None, audience: str | None = None) -> None:
+    """Only Cloud Tasks (our service account, our audience) may call the internal job endpoint. `audience`: the
+    generator's worker URL when its steps go to a worker service of their own (TASKS_GENERATION_TARGET_URL)."""
     settings = get_settings()
     if settings.tasks_backend != "cloud_tasks":
         raise Unauthenticated("Internal task endpoint is disabled.")
@@ -137,7 +198,7 @@ def verify_task_request(authorization: str | None) -> None:
         raise Unauthenticated("Missing task token.")
     try:
         claims = google_id_token.verify_oauth2_token(
-            token, _oidc_request, audience=settings.tasks_target_url.rstrip("/")
+            token, _oidc_request, audience=(audience or settings.tasks_target_url).rstrip("/")
         )
     except Exception as exc:
         raise Unauthenticated("Invalid task token.") from exc

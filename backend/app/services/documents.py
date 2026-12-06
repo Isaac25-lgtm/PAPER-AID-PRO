@@ -340,8 +340,17 @@ def _check_version(doc: Document, base_version: int | None) -> None:
 
 
 async def create_document(
-    db: AsyncSession, user: User, *, title: str, doc_type: str, csl_style: str, content: dict[str, Any] | None
+    db: AsyncSession,
+    user: User,
+    *,
+    title: str,
+    doc_type: str,
+    csl_style: str,
+    content: dict[str, Any] | None,
+    commit: bool = True,
 ) -> Document:
+    """`commit=False` (the proposal generator) leaves the commit to the caller, so the document is stored in the same
+    transaction as the rest of a step's result."""
     clean = normalise_document(content or EMPTY_DOC)
     text = plain_text(clean)
     doc = Document(
@@ -368,9 +377,17 @@ async def create_document(
             created_by_id=user.id,
         )
     )
+    if not commit:
+        await db.flush()
+        return doc
     await db.commit()
     await db.refresh(doc)
     return doc
+
+
+async def preserve_version(db: AsyncSession, doc: Document, user: User, reason: str) -> None:
+    """Keep the document's current version in its history before it is replaced (the proposal generator)."""
+    await _snapshot(db, doc, user, reason)
 
 
 async def _snapshot(db: AsyncSession, doc: Document, user: User, reason: str) -> None:
@@ -424,8 +441,10 @@ async def save_document(
     csl_style: str | None,
     doc_type: str | None,
     checkpoint: bool,
+    commit: bool = True,
 ) -> Document:
-    """`doc` must have been loaded with lock=True (the route does this) so the version check is race-free."""
+    """`doc` must have been loaded with lock=True (the route does this) so the version check is race-free.
+    `commit=False` leaves the commit to the caller (the proposal generator's single publication transaction)."""
     _check_version(doc, base_version)
     if content is not None:
         doc.content = normalise_document(content)
@@ -448,6 +467,9 @@ async def save_document(
     ).scalar_one_or_none()
     if checkpoint or last is None or datetime.now(UTC) - last >= REVISION_INTERVAL:
         await _snapshot(db, doc, user, "checkpoint" if checkpoint else "autosave")
+    if not commit:
+        await db.flush()
+        return doc
     await db.commit()
     await db.refresh(doc)
     return doc

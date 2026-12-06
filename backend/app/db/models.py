@@ -487,6 +487,179 @@ class DeepResearchRun(Base):
     __table_args__ = (Index("ix_deep_research_runs_user_created", "user_id", "created_at"),)
 
 
+# ------------------------------------------------------------------------------------ research generator
+class ResearchProject(Base):
+    """A research proposal the generator writes (ported from PAPER-AID, research only): what the student told
+    PaperAid, the plan they approve, and the document the chapters are written into. See
+    docs/RESEARCH_GENERATOR_DESIGN.md."""
+
+    __tablename__ = "research_projects"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    level: Mapped[str] = mapped_column(String(20), nullable=False)  # BACHELORS | PGD | MASTERS | PHD
+    rulebook_id: Mapped[str] = mapped_column(String(60), nullable=False)  # frozen at creation
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)  # ProposalInputs (sent to the model)
+    title_page: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # never sent to a model
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # ProposalPlan
+    # none: no plan yet; draft: the student may edit it; approved: chapters may be written from it.
+    plan_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    plan_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    plan_review: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # outcome, objections
+    # Per chapter: its document (an ordinary document: the editor, citations and exports apply), the version
+    # PaperAid last wrote, and per section its heading, text, table and the decision hashes it was written from.
+    sections: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (Index("ix_research_projects_user_updated", "user_id", "updated_at"),)
+
+
+class GenerationJob(Base):
+    """One generation step of a research project (plan, chapter or revision), run in the background with a lease and
+    a fencing token, like processing_jobs. At most one active job per project."""
+
+    __tablename__ = "generation_jobs"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("research_projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # plan | chapter | revise
+    chapter: Mapped[int | None] = mapped_column(Integer)
+    request: Mapped[str] = mapped_column(Text, default="", nullable=False)  # "Ask for changes", the student's words
+    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)  # queued|running|succeeded|failed
+    stage: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    warnings: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # The plan version the step was asked for: a step never publishes from, or over, a plan edited since (RG13).
+    base_plan_version: Mapped[int | None] = mapped_column(Integer)
+    # Model calls and tokens across every attempt (calls, prompt_tokens, completion_tokens, reasoning_tokens).
+    usage: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # What the step produced, e.g. {"document_id": ..., "separate_copy": true}.
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_generation_jobs_project", "project_id", "created_at"),
+        Index("ix_generation_jobs_user_status", "user_id", "status"),
+        Index("ix_generation_jobs_status_queued", "status", "queued_at"),
+        Index(
+            "uq_generation_jobs_active_project",
+            "project_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        # One active step per student, whatever the interleaving of requests (re-audit S02).
+        Index(
+            "uq_generation_jobs_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+
+class GenerationAdmission(Base):
+    """One row per admitted generator step: the durable record the hourly, daily and deployment allowances count
+    (re-audit S03). Independent of rate-limit buckets and of project deletion; maintenance keeps two days."""
+
+    __tablename__ = "generation_admissions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_generation_admissions_user", "user_id", "created_at"),
+        Index("ix_generation_admissions_created", "created_at"),
+    )
+
+
+class GenerationEvidence(Base):
+    """A piece of evidence a research project may cite: a statement, the source's own words, and the paper it comes
+    from. Writers cite it only by token (E + six hex digits); assembly turns each token into a real citation."""
+
+    __tablename__ = "generation_evidence"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("research_projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(String(7), primary_key=True)  # the token writers cite (E + six hex digits)
+    # sha256 of the paper and the normalised passage: the same passage of the same work is one piece of evidence.
+    identity: Mapped[str] = mapped_column(String(64), nullable=False)
+    paper_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("papers.id", ondelete="SET NULL"))
+    chapter: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    need: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    statement: Mapped[str] = mapped_column(Text, nullable=False)
+    passage: Mapped[str] = mapped_column(Text, nullable=False)  # the source's own words
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)  # title, authors, year, doi
+    usable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "identity", name="uq_generation_evidence_identity"),
+        Index("ix_generation_evidence_paper", "paper_id"),
+    )
+
+
+class AssistantConversation(Base):
+    """A conversation with the AI assistant (chatbot). Private to its owner; removed with the account."""
+
+    __tablename__ = "assistant_conversations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
+    # Set while an answer is being written: one turn at a time per conversation (RG18).
+    pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The turn that set `pending_since`: only that turn may publish its answer or release the conversation (S10).
+    pending_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()
+
+    __table_args__ = (Index("ix_assistant_conversations_user_updated", "user_id", "updated_at"),)
+
+
+class AssistantMessage(Base):
+    __tablename__ = "assistant_messages"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assistant_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user | assistant
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # For an assistant answer: the library papers it cited (ids), checked by the grounding rules.
+    citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(100))
+    # The browser's id for a question: sending it again never stores it twice (RG18).
+    client_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # An answer: the question it answers (one answer per question, S10).
+    reply_to: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assistant_messages.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (
+        Index("ix_assistant_messages_conversation", "conversation_id", "created_at"),
+        Index("uq_assistant_messages_reply_to", "reply_to", unique=True, postgresql_where=text("reply_to IS NOT NULL")),
+        Index(
+            "uq_assistant_messages_client",
+            "conversation_id",
+            "client_id",
+            unique=True,
+            postgresql_where=text("client_id IS NOT NULL"),
+        ),
+    )
+
+
 # ------------------------------------------------------------------------------------------- operational
 class RateLimitBucket(Base):
     __tablename__ = "rate_limit_buckets"

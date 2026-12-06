@@ -6,10 +6,12 @@ import {
   FileText,
   FlaskConical,
   Globe,
+  GraduationCap,
   House,
   LibraryBig,
   LogOut,
   Menu,
+  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -48,7 +50,7 @@ type Item = {
   icon: ComponentType<{ className?: string }>;
   count?: number;
   end?: boolean;
-  /** Sub-pages shown indented under this item (Research: Ask my papers, Deep research). */
+  /** Sub-pages shown indented under this item (Research: Ask my papers, Deep research, Proposal generator). */
   children?: Item[];
   /** Other paths on which this item counts as the current page (Find papers also covers the catalogue). */
   alsoOn?: string[];
@@ -91,8 +93,10 @@ function Sidebar({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTo
       children: [
         { to: "/research", label: "Ask my papers", icon: BookOpen, end: true },
         { to: "/research/deep", label: "Deep research", icon: Globe },
+        { to: "/generator", label: "Proposal generator", icon: GraduationCap },
       ],
     },
+    { to: "/assistant", label: "Assistant", icon: MessagesSquare },
     { to: "/discover", label: "Find papers", icon: Search, alsoOn: ["/papers"] },
     { to: "/tools/citations", label: "Citations", icon: Quote },
     ...(user?.role === "admin" ? [{ to: "/admin", label: "Admin", icon: Shield }] : []),

@@ -131,10 +131,12 @@ class MaintenanceReport:
     rate_buckets_purged: int = 0
     jobs_reclaimed: int = 0
     closures_completed: int = 0
+    generation_jobs_recovered: int = 0
 
 
 async def run_maintenance() -> MaintenanceReport:
     from app.services.accounts import resume_closures  # local imports: these modules import this one
+    from app.services.generator.jobs import recover_generation_jobs
     from app.services.processing import reclaim_abandoned_jobs
 
     report = MaintenanceReport()
@@ -143,5 +145,6 @@ async def run_maintenance() -> MaintenanceReport:
         report.storage_objects_deleted = await process_deletions(db, limit=500)
         report.rate_buckets_purged = await purge_expired_buckets(db)
         report.jobs_reclaimed = await reclaim_abandoned_jobs(db)
+        report.generation_jobs_recovered = await recover_generation_jobs(db)
     log.info("maintenance.completed", extra=asdict(report))
     return report

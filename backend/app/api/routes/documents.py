@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Literal
 
@@ -43,6 +44,7 @@ from app.services.ai.providers import get_llm
 from app.services.citations.csl import STYLES
 from app.services.export import to_docx, to_pdf
 from app.services.papers import get_paper_for_user, get_papers_for_user, visible_papers_clause
+from app.services.privacy import redaction_for
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -182,7 +184,10 @@ async def check_passage(
         total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
     ids = list((await db.execute(query.limit(MAX_CHECK_SOURCES))).scalars())
     papers = await get_papers_for_user(db, ids, user)
-    result = await ai_features.check_passage(db, papers, body.text.strip())
+    private = await redaction_for(db, user.id)  # title-page details never reach the provider (re-audit S01)
+    result = await ai_features.check_passage(db, papers, private.redact(body.text.strip()))
+    if private.details:  # only text that held a private detail is touched
+        result = json.loads(private.restore(json.dumps(result, default=str)))
     used = set(result.pop("evidence_paper_ids", []))
     scope = {
         "basis": basis,

@@ -53,6 +53,9 @@ os.environ.update(
         # The AI cohort and the suggestions switch have their own tests; elsewhere AI features are open to testers.
         "AI_ACCESS": "everyone",
         "AI_AUTOCOMPLETE_ENABLED": "true",
+        # Off by default in deployments (audit RG25); their switches have their own tests.
+        "GENERATOR_ENABLED": "true",
+        "ASSISTANT_ENABLED": "true",
     }
 )
 
@@ -70,6 +73,12 @@ from app.services import processing  # noqa: E402, F401  registers the inline ru
 from app.services.ai.providers import set_embedder, set_llm  # noqa: E402
 
 TABLES = [
+    "assistant_messages",
+    "assistant_conversations",
+    "generation_evidence",
+    "generation_admissions",
+    "generation_jobs",
+    "research_projects",
     "audit_events",
     "storage_deletions",
     "closed_accounts",

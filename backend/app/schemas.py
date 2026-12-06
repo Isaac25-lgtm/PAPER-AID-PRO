@@ -545,6 +545,7 @@ class MaintenanceOut(BaseModel):
     rate_buckets_purged: int
     jobs_reclaimed: int
     closures_completed: int = 0
+    generation_jobs_recovered: int = 0
 
 
 class SearchFilters(BaseModel):

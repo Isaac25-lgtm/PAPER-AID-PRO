@@ -184,6 +184,53 @@ the query to the embedding provider only for people in the cohort. Everyone else
 text never leaves PaperAid (audit SF01). Public catalog records (registry metadata and open-access text) may be
 embedded for everyone. Before enabling embeddings, describe this indexing in the privacy notice.
 
+## Turning on DeepSeek (every AI feature, including the proposal generator and the assistant)
+
+Owner decision (December 2026): DeepSeek is the AI provider for every AI feature. The infrastructure is in place and
+off until the key is added. **Before switching it on:**
+
+1. **Privacy notice.** The notice (`frontend/src/pages/Static.tsx`) says the AI provider receives "your question
+   and the excerpts of the papers you selected" and may not train on them. The proposal generator also sends the
+   proposal's study details (never the title page), and the assistant sends the conversation and abstracts from the
+   person's library. Name DeepSeek, describe what it receives, confirm its terms really exclude training (and where
+   the data is processed), then bump `POLICY_VERSION` in `backend/app/policy.py` and `Static.tsx` together.
+2. **Cloud Run request timeout.** A chapter is one Cloud Tasks delivery of up to 30 minutes
+   (`/internal/tasks/run-generation`, dispatch deadline 1800 s). The API service's request timeout must be at least
+   1800 s, or Cloud Run cuts the step off and it retries until it fails. `--timeout` is not one of the release's
+   allowlisted flags, so set it once on the service (later deploys keep it), staging first:
+   `gcloud run services update paperaid-api-staging --project <staging project> --region europe-west4 --timeout=1800`.
+3. **Spending cap** on the DeepSeek account, and keep `AI_ACCESS=pilot` with a short `AI_PILOT_EMAILS` list.
+4. **The generator's own queue (audit RG04).** On Cloud Tasks, generator steps are refused until
+   `TASKS_GENERATION_QUEUE` names a queue of their own, so they never hold up paper processing. Optionally
+   `TASKS_GENERATION_TARGET_URL` points them at a separate worker service, which is also the OIDC audience the
+   internal endpoint checks. Creating either is a billing action: the owner approves it first.
+5. **Feature switches (audit RG25).** A key alone switches nothing on: `GENERATOR_ENABLED=true` and
+   `ASSISTANT_ENABLED=true` turn the generator and the assistant on, separately.
+
+Limits, all allowlisted for `EXTRA_DEPLOY_FLAGS`:
+- per person: `RATE_LIMIT_GENERATION_PER_HOUR` (6), `RATE_LIMIT_GENERATION_PER_DAY` (20) and
+  `RATE_LIMIT_ASSISTANT_PER_MIN` (6);
+- per deployment: `GENERATION_MAX_ACTIVE` (4 steps at once) and `GENERATION_MAX_PER_DAY` (200);
+- DeepSeek connections: `DEEPSEEK_MAX_CONCURRENCY` (8).
+
+Each step also has a ceiling on model calls (plan 30, chapter 40, revision 16) and a 24-minute deadline per attempt.
+Its usage is recorded on the job. Stuck steps are recovered or closed by scheduled maintenance every 15 minutes.
+
+**The release window (audit RG08).** Between the migration and promotion, the old revision's `/ready` reports 503,
+because the schema is ahead of its code; `/health` stays 200. Expect the uptime check to alert for those minutes. The
+migration waits at most 5 s for a table lock and otherwise fails without changing anything: run the release again.
+
+```bash
+printf '%s' "sk-..." | gcloud secrets create deepseek-api-key --data-file=- --project <project>
+# then release (staging first) with:
+EXTRA_DEPLOY_FLAGS="--update-secrets=DEEPSEEK_API_KEY=deepseek-api-key:latest --update-env-vars=AI_PROVIDER=deepseek,AI_MODEL=deepseek-flash,AI_REASONING_MODEL=deepseek-v4-pro"
+```
+
+`AI_MODEL` is the everyday model (default `deepseek-flash`); `AI_REASONING_MODEL`, when set, does planning and review.
+`DEEPSEEK_THINKING=true` (default) turns on DeepSeek's thinking mode; its reasoning text is never shown or stored.
+DeepSeek has no embeddings, so passage search stays keyword-based unless an embedding provider is configured
+separately.
+
 ## Turning on web search for Deep research (optional)
 
 Deep research always searches the scholarly databases. With a Tavily key it also searches the general web; web
