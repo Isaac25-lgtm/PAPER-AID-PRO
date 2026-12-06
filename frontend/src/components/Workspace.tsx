@@ -24,6 +24,8 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 
+import { AssistantWidget } from "@/components/AssistantWidget";
+
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { ThemeSwitch } from "@/lib/theme";
@@ -332,6 +334,7 @@ export function WorkspaceShell() {
         <main className="flex-1">
           <Outlet />
         </main>
+        <AssistantWidget />
         <footer className="border-t border-slate-200">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4 text-xs text-slate-500">
             <span>© {new Date().getFullYear()} PaperAid Pro · Silver</span>
