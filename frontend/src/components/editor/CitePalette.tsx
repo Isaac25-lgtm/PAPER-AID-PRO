@@ -121,7 +121,9 @@ export function CitePalette({
     return [...papers.map((paper) => ({ kind: "library" as const, paper })), ...works.map((work) => ({ kind: "work" as const, work }))];
   }, [library.data, everywhere.data]);
 
-  useEffect(() => setActive(0), [debounced]);
+  useEffect(() => {
+    setActive(0);
+  }, [debounced]);
 
   const gate = useEditGate();
   // Bookmark the insertion point when the palette opens (a layout effect runs before any further input) and follow

@@ -24,7 +24,9 @@ export default function ResearchPage() {
   const conversationId = params.get("c");
   // A question and papers handed over from Deep research arrive in memory, never in the address (audit SF02).
   const [handed] = useState(() => peekHandover(user?.id, "ask"));
-  useEffect(() => clearHandover("ask"), []);
+  useEffect(() => {
+    clearHandover("ask");
+  }, []);
   // null = untouched (a reopened thread uses its own papers); a Set, even an empty one, is the user's explicit choice.
   const [selected, setSelected] = useState<Set<string> | null>(() => (handed?.paperIds.length ? new Set(handed.paperIds) : null));
   const [question, setQuestion] = useState(() => handed?.question ?? "");
