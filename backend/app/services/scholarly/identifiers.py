@@ -66,6 +66,19 @@ def normalize_pmcid(raw: str | None) -> str | None:
     return f"PMC{match.group(2)}" if match else None
 
 
+# The canonical arXiv id in SQL: lowercase, without an "arXiv:" prefix or a version suffix. Discovery compares on
+# exactly this expression, which migration f3b8d2c6a915 indexes (release audit PA16).
+CANONICAL_ARXIV_SQL = r"regexp_replace(lower(arxiv_id), '^arxiv:\s*|v[0-9]+$', '', 'g')"
+
+
+def canonical_arxiv(raw: str | None) -> str | None:
+    """The same canonical form in Python, for the values a lookup compares against."""
+    if not raw:
+        return None
+    text = re.sub(r"^arxiv:\s*", "", raw.strip().lower())
+    return re.sub(r"v[0-9]+$", "", text) or None
+
+
 def normalize_arxiv(raw: str | None) -> str | None:
     if not raw:
         return None

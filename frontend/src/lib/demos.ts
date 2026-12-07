@@ -181,7 +181,7 @@ export const DEMOS: Record<SectionKey, DemoScene> = {
     ],
   },
   research: {
-    title: "Research assistant",
+    title: "Ask my papers",
     elements: [
       { id: "q", kind: "input", area: "bar", text: "Ask a question across your papers", grow: true },
       { id: "ask", kind: "accent", area: "bar", text: "Ask" },

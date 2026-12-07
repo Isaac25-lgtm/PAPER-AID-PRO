@@ -379,6 +379,12 @@ describe("assistant", () => {
     expect(sent[0]!.client_id).toBe(sent[1]!.client_id);
   });
 
+  it("PA07: the guides call the paper Q&A by its sidebar name", async () => {
+    const { GUIDES } = await import("@/lib/guides");
+    expect(Object.values(GUIDES).some((g) => g.title === "Research assistant")).toBe(false);
+    expect(Object.values(GUIDES).some((g) => g.title === "Ask my papers")).toBe(true);
+  });
+
   it("PA01: leaving the page never hands React the browser's scroll promise as an effect cleanup", async () => {
     // Some Chrome builds return a Promise from scrollIntoView; returning it from an effect crashed the whole workspace.
     const original = Element.prototype.scrollIntoView;

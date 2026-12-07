@@ -59,6 +59,10 @@ FINDINGS_PER_NEED = 3
 EVIDENCE_PER_SECTION = 10  # the most evidence any one section prompt carries (RG09)
 PASSAGE_CHARS = 700  # what the model sees of a passage, and what its figures are checked against
 SUPPORT_BATCH = 30  # cited sentences judged per support call
+LEGACY_REVIEW = (
+    "This section was written before PaperAid recorded its review results, so any earlier warning could not be kept. "
+    "Check it before you use it."
+)
 NOT_APPROVED = "PaperAid's independent review did not approve this plan. Read it carefully before you approve it."
 SHORT_CHAPTER = 0.6  # a chapter under this share of its target length is reported (RG15)
 FEATURE = "The research proposal generator"
@@ -72,7 +76,7 @@ AI_NOTE = (
 )
 
 Stage = Callable[[str], Awaitable[None]]
-Check = Callable[[], Awaitable[None]]
+Check = Callable[..., Awaitable[None]]  # check(*, hold: bool = False)
 
 # Set by the worker for the duration of a step (jobs.run_generation): run before every model call, every search and
 # every evidence write. It confirms the attempt still owns its job and the student may still use AI, renews the
@@ -90,10 +94,12 @@ def checkpoints(check: Check) -> Iterator[None]:
         _checkpoint.reset(token)
 
 
-async def checkpoint() -> None:
+async def checkpoint(*, hold: bool = False) -> None:
+    """`hold=True` (before a write): the check's locks stay held until the caller commits, so an account revoked
+    meanwhile waits for the write to finish, and the next check sees the revocation (release audit PA11)."""
     check = _checkpoint.get()
     if check is not None:
-        await check()
+        await check(hold=hold)
 
 
 # ------------------------------------------------------------------------------------------- model answers
@@ -423,14 +429,16 @@ async def gather_evidence(
             _Findings,
             4000,
         )
-        await checkpoint()  # and nothing is stored for one
+        # Nothing is stored for one either: the check holds its locks while this need's catalog entries and
+        # evidence are written, and the commit below releases them (PA11).
+        await checkpoint(hold=True)
         for finding in findings.findings[:FINDINGS_PER_NEED]:
             work = listed.get(finding.work)
             if work is None or not work.abstract or len(finding.passage.split()) < 8:
                 continue
             if _norm(finding.passage) not in _norm(work.abstract):
                 continue  # not the source's own words: never evidence
-            paper = await upsert_public_paper(db, work, created_by=user)
+            paper = await upsert_public_paper(db, work, created_by=user, commit=False)
             item = await _store_evidence(db, snap.project_id, paper.id, part, need.need, finding, work, known)
             if item is not None and item.id not in {a.id for a in added}:
                 added.append(item)
@@ -515,8 +523,9 @@ def _student_figures_only(plan: ProposalPlan, inputs: ProposalInputs) -> Proposa
             "stated": inputs.expected_participants
             if plan.sample_size.method in ("SATURATION", "AUTHOR_STATED")
             else None,
-            # The student's own reason for a stated number wins over a drafted one (re-audit S15).
-            "rationale": inputs.sample_rationale or plan.sample_size.rationale,
+            # Only the student's own reason justifies a stated number: a drafted one is never used, so a plan
+            # without it cannot be approved until the student writes it (re-audit S15, release audit PA17).
+            "rationale": inputs.sample_rationale if plan.sample_size.method in ("SATURATION", "AUTHOR_STATED") else "",
             "design_effect": inputs.design_effect,
             "nonresponse_rate": inputs.nonresponse_rate,
             "adjustment_source": inputs.sampling_adjustment_source,
@@ -1002,11 +1011,15 @@ def merge(snap: Snapshot, plan: ProposalPlan, chapter: int, revised: Written) ->
     missing = [s for s in sections if s.key in revised.revised and s.key not in done]
     warnings = [*revised.warnings, *(f"{s.number} {s.heading} was not changed." for s in missing)]
     # A section this step did not rewrite keeps the review state it had (re-audit S17).
-    unresolved = {
-        s.key: list(earlier[s.key].get("unresolved") or [])
-        for s in sections
-        if s.key not in done and isinstance(earlier.get(s.key), dict) and earlier[s.key].get("unresolved")
-    }
+    unresolved: dict[str, list[str]] = {}
+    for s in sections:
+        before = earlier.get(s.key)
+        if s.key in done or not isinstance(before, dict):
+            continue
+        if "unresolved" not in before:  # written before review results were stored: its warning cannot be rebuilt
+            unresolved[s.key] = [LEGACY_REVIEW]
+        elif before["unresolved"]:
+            unresolved[s.key] = list(before["unresolved"])
     unresolved.update({k: v for k, v in revised.unresolved.items() if k in done})
     return Written(sections, texts, tables, warnings, unresolved, done)
 

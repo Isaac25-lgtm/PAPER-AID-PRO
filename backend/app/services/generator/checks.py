@@ -253,7 +253,7 @@ def table_problems(
         if text.strip():
             problems += [*citation_problems(text, set(library)), *figure_problems(text, library, allowed_text)]
             # A cell cannot cite, so a cell reporting research or an effect can never be checked (re-audit S05).
-            problems += [*gap_problems(text), *uncited_claim_problems(text, planned_study=False)]
+            problems += [*gap_problems(text), *uncited_claim_problems(text, fragment=True)]
     return [f"In the table: {p}" for p in dict.fromkeys(problems)]
 
 
@@ -276,50 +276,156 @@ def without_failing_sentences(
 
 
 # ------------------------------------------------------------------------- claims that need a source (re-audit S05/S06)
+# Release audit PA10: the rules are judged per sentence, procedural writing is recognised first (an instruction, a
+# sentence addressed to the reader, advice with a modal, or the student's own planned study), and everything else is
+# checked for three kinds of empirical assertion: an explicit report of research, a stated effect or comparison, and a
+# past-tense statement about people or things ("Respondents preferred shorter forms."). Table cells, which are
+# fragments, are checked for the first two only. These are rules, not understanding: what they cannot classify stays
+# subject to the review and the support check.
+
 # A sentence reporting what research found ("Previous studies showed ...", "Evidence suggests ...").
 FINDING = re.compile(
     r"\b(?:stud(?:y|ies)|research(?:ers)?|evidence|trials?|surveys?|reviews?|meta-analys[ie]s|literature|authors?|"
-    r"scholars?|data|findings?|reports?|it\s+is\s+(?:known|well\s+established|widely\s+reported))\b[^.?!]{0,80}?"
-    r"\b(?:found|finds?|show(?:s|ed|n)?|report(?:s|ed)?|demonstrat\w*|reveal\w*|indicat\w*|suggest(?:s|ed)?|"
-    r"conclud\w*|confirm\w*|establish\w*|document\w*|observ\w*|note[sd]?|that)\b",
+    r"scholars?|data|findings?|reports?)\b[^.?!]{0,80}?"
+    r"\b(?:found|finds?|show(?:s|ed|n)?|report(?:s|ed)|demonstrat(?:es|ed)|reveal(?:s|ed)|indicat(?:es|ed)|"
+    r"suggest(?:s|ed)|conclud(?:es|ed)|confirm(?:s|ed)|establish(?:es|ed)|document(?:s|ed)|observ(?:es|ed)|"
+    r"note[sd])\b"
+    r"|\bit\s+is\s+(?:known|well[\s-]+(?:known|established|documented)|widely\s+(?:reported|accepted|known))\b"
+    r"|\b(?:is|are)\s+known\s+to\b",
     re.I,
 )
-# A sentence asserting an empirical effect or comparison ("Shorter forms doubled participation.").
+# A stated effect or comparison ("Shorter forms doubled participation.", "Uptake is higher among women.").
 EMPIRICAL = re.compile(
-    r"\b(?:doubl|tripl|halv|quadrupl)(?:ed|es|ing)\b"
-    r"|\b(?:increased|decreased|reduced|improved|raised|lowered|boosted|caused|predicted|outperformed|"
-    r"prevented|accelerated|hindered)\b"
+    r"\b(?:doubl|tripl|halv|quadrupl)(?:ed|es)\b"
     r"|\b(?:was|were|is|are)\s+(?:(?:significantly|strongly|positively|negatively|inversely|consistently)\s+)?"
-    r"(?:associated|correlated)\b"
-    r"|\b(?:was|were)\s+(?:(?:significantly|much|far|slightly)\s+)?(?:higher|lower|greater|smaller|more|less|better|"
-    r"worse|faster|slower)\b"
-    r"|\b(?:more|less)\s+likely\b|\bled\s+to\b|\bresulted\s+in\b|\b(?:is|are)\s+known\s+to\b",
+    r"(?:associated|correlated)\s+with\b"
+    r"|\b(?:was|were|is|are)\s+(?:(?:significantly|much|far|slightly|considerably)\s+)?(?:higher|lower|greater|"
+    r"smaller|more\s+common|less\s+common|better|worse|faster|slower)\s+(?:among|in|for|than|when|after|where)\b"
+    r"|\b(?:more|less)\s+likely\s+to\b|\bled\s+to\b|\bresulted\s+in\b|\bcontributed\s+to\b",
     re.I,
 )
-# The student's own planned study, or a statement about the future: not a report of published research.
+# The student's own planned study, or a statement about the future: never a report of published research.
 OWN_OR_FUTURE = re.compile(
     r"\b(?:this|the\s+present|the\s+current|the\s+proposed|our)\s+(?:study|research|proposal|project)\b"
-    r"|\b(?:will|would|shall|could|may|might|should|aims?\s+to|seeks?\s+to|intends?\s+to)\b",
+    r"|\b(?:will|would|shall)\b|\b(?:aims?|seeks?|intends?|plans?|proposes?)\s+to\b",
     re.I,
 )
+# Procedural writing: advice with a modal, or addressed to the reader.
+PROCEDURAL = re.compile(
+    r"\b(?:should|must|ought\s+to|needs?\s+to|have\s+to|has\s+to|can|could|may|might)\b"
+    r"|\bit\s+is\s+(?:important|useful|advisable|recommended|common|good\s+practice|best|helpful|wise)\b"
+    r"|\b(?:you|your|yourself)\b",
+    re.I,
+)
+_IMPERATIVE = re.compile(
+    r"^\W*(?:please\s+|first,?\s+|then,?\s+|also,?\s+|finally,?\s+)?(?:use|keep|choose|define|describe|document|"
+    r"report|state|write|explain|justify|consider|pilot|test|check|ensure|make|avoid|include|add|list|cite|record|"
+    r"plan|prepare|draft|select|compute|calculate|identify|specify|present|summari[sz]e|structure|organi[sz]e|start|"
+    r"begin|try|follow|give|set|focus|limit|narrow|refine|attach|label|name|ask|collect|analy[sz]e|code|store|"
+    r"protect|obtain|seek|get|compare|link|align|match|map|show|note|remember|read|review|revise|edit|run|apply|"
+    r"adapt|translate|train|budget|allocate|schedule|estimate|aim|frame|phrase|reword|split|combine|group)\b",
+    re.I,
+)
+_WORD = re.compile(r"[A-Za-z][A-Za-z'-]*")
+_PAST_IRREGULAR = {
+    "found",
+    "showed",
+    "shown",
+    "led",
+    "rose",
+    "fell",
+    "grew",
+    "took",
+    "made",
+    "gave",
+    "became",
+    "chose",
+    "felt",
+    "saw",
+    "spent",
+    "won",
+    "lost",
+    "paid",
+    "sought",
+    "thought",
+    "began",
+    "drove",
+}
+# -ed words that are rarely a finite past verb here, or are planning vocabulary.
+_NOT_PAST = {"based", "related", "used", "needed", "required", "called", "named", "designed", "intended", "proposed",
+             "planned", "expected", "selected", "recommended", "advised", "suggested", "detailed", "limited",
+             "estimated", "structured", "standardised", "standardized", "validated", "registered", "skilled",
+             "qualified", "interested", "concerned", "involved", "informed", "assumed", "combined", "mixed",
+             "indeed", "speed", "need", "proceed", "exceed", "feed", "seed", "bleed"}  # fmt: skip
+_BEFORE_ADJECTIVE = {"the", "a", "an", "this", "that", "these", "those", "its", "their", "his", "her", "our", "your",
+                     "my", "any", "each", "every", "no", "some", "is", "are", "was", "were", "be", "been", "being",
+                     "am", "has", "have", "had", "to", "can", "could", "will", "would", "shall", "should", "may",
+                     "might", "must", "do", "does", "did", "not", "of", "with", "for", "in", "on", "by", "from", "at",
+                     "into", "as", "under", "than", "and", "or", "well", "newly", "fully", "properly", "so",
+                     "get", "gets", "got", "become", "becomes", "seem", "seems", "remain", "remains"}  # fmt: skip
 
 
-def reports_research(sentence: str, *, empirical: bool = True) -> bool:
-    """Whether a sentence states what research found or an empirical effect, so it needs a source. `empirical=False`
-    checks only explicit reports of findings (sections describing the planned study)."""
+_AFTER_PARTICIPLE = {"in", "at", "by", "during", "with", "on", "for", "from", "to", "using", "via", "under", "after",
+                     "before", "and", "or"}  # fmt: skip
+
+
+def _past_claim(text: str, *, transitive: bool = False) -> bool:
+    """A finite past-tense verb after a subject ("Respondents preferred ...", "The pilot reduced ..."): a statement
+    of what happened, which needs a source. An -ed word after a determiner, auxiliary or preposition is an adjective
+    or a passive ("the reduced budget", "was collected") and does not count."""
+    words = _WORD.findall(text)
+    for index, word in enumerate(words[1:], start=1):
+        lowered = word.lower()
+        past = lowered in _PAST_IRREGULAR or (len(lowered) > 4 and lowered.endswith("ed") and lowered not in _NOT_PAST)
+        if not past or words[index - 1].lower() in _BEFORE_ADJECTIVE:
+            continue
+        # In a fragment (a table cell) only a verb with an object counts: "Cost reduced uptake" is a claim,
+        # "Questionnaire pretested in Gulu" is a work-plan entry.
+        following = words[index + 1].lower() if index + 1 < len(words) else ""
+        if transitive and (not following or following in _AFTER_PARTICIPLE):
+            continue
+        return True
+    return False
+
+
+def procedural(sentence: str) -> bool:
+    """Writing about what to do: an instruction, advice with a modal, or a sentence addressed to the reader."""
+    text = ANY_TOKEN.sub(" ", sentence).strip()
+    return bool(_IMPERATIVE.match(text) or PROCEDURAL.search(text))
+
+
+def reports_research(sentence: str, *, fragment: bool = False) -> bool:
+    """Whether a sentence asserts something empirical, so it needs a source: a report of research, a stated effect or
+    comparison, or a past-tense statement about people or things (in a fragment, only with an object). The
+    student's own planned study, the future and procedural writing do not count, unless they explicitly report what
+    research found."""
     text = ANY_TOKEN.sub(" ", sentence)
     if OWN_OR_FUTURE.search(text):
         return False
-    return bool(FINDING.search(text) or (empirical and EMPIRICAL.search(text)))
+    if FINDING.search(text):
+        return True
+    if procedural(text):
+        return False
+    return bool(EMPIRICAL.search(text) or _past_claim(text, transitive=fragment))
 
 
-def uncited_claim_problems(text: str, *, planned_study: bool) -> list[str]:
-    """Sentences that report research or an empirical effect without citing evidence (re-audit S05). Such a sentence
-    cannot be checked against any source, so it is never delivered."""
+def _opening(sentence: str, words: int = 3) -> str:
+    parts = ANY_TOKEN.sub(" ", sentence).split()
+    return " ".join(parts[:words]) + ("..." if len(parts) > words else "")
+
+
+def uncited_claim_problems(text: str, *, planned_study: bool = False, fragment: bool = False) -> list[str]:
+    """Sentences that assert something empirical without citing evidence (re-audit S05, PA10). Such a sentence
+    cannot be checked against any source, so it is never delivered. `planned_study` is kept for the callers'
+    readability: the planned study is exempt sentence by sentence (`OWN_OR_FUTURE`), so the same rules apply in every
+    chapter (PA10: Chapter Three is no longer exempt from effect claims)."""
+    del planned_study
     return [
-        f"'{sentence.strip()[:80]}' reports research or an effect without citing evidence; cite it or remove it."
+        # Only the opening words are quoted: the note must not carry the unsupported claim into the chapter itself.
+        f"The sentence beginning '{_opening(sentence)}' states something empirical without citing evidence; cite it "
+        "or remove it."
         for sentence in sentences(text)
-        if not cited_ids(sentence) and reports_research(sentence, empirical=not planned_study)
+        if not cited_ids(sentence) and reports_research(sentence, fragment=fragment)
     ]
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Literal
 
@@ -186,8 +185,11 @@ async def check_passage(
     papers = await get_papers_for_user(db, ids, user)
     private = await redaction_for(db, user.id)  # title-page details never reach the provider (re-audit S01)
     result = await ai_features.check_passage(db, papers, private.redact(body.text.strip()))
-    if private.details:  # only text that held a private detail is touched
-        result = json.loads(private.restore(json.dumps(result, default=str)))
+    # Only the display text is restored, and only the placeholders this request issued; source quotes, ids and
+    # offsets are never touched (PA09).
+    for key in ("answer", "gaps"):
+        if isinstance(result.get(key), str):
+            result[key] = private.restore(result[key])
     used = set(result.pop("evidence_paper_ids", []))
     scope = {
         "basis": basis,

@@ -156,12 +156,16 @@ async def _set_authors(db: AsyncSession, paper: Paper, work: ScholarlyWork, *, r
         db.add(PaperAuthor(paper_id=paper.id, author_id=author.id, position=position))
 
 
-async def upsert_public_paper(db: AsyncSession, work: ScholarlyWork, *, created_by: User | None) -> Paper:
+async def upsert_public_paper(
+    db: AsyncSession, work: ScholarlyWork, *, created_by: User | None, commit: bool = True
+) -> Paper:
     """Insert or enrich the canonical public record for a REGISTRY-resolved work (matched by DOI/PMID/arXiv).
 
     Only registry metadata reaches the shared catalog. A record that was written from an unverified source
     (metadata_source != "registry") is overwritten with the registry's fields and authors. Two concurrent first
-    imports of the same work cannot both insert: the loser re-reads the winner's row."""
+    imports of the same work cannot both insert: the loser re-reads the winner's row. `commit=False` (the proposal
+    generator) leaves the commit to the caller, so the catalog entry is written in the same fenced transaction as the
+    evidence that uses it (release audit PA11)."""
     paper = await find_public_match(db, work)
     if paper is None:
         try:
@@ -191,7 +195,10 @@ async def upsert_public_paper(db: AsyncSession, work: ScholarlyWork, *, created_
         if untrusted or (not paper.authors and work.authors):
             await _set_authors(db, paper, work, replace=True)
         paper.metadata_source = "registry"
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return await get_paper_for_user(db, paper.id, None)
 
 

@@ -49,6 +49,9 @@ async def embed_paper_chunks(db: AsyncSession, paper_id: uuid.UUID) -> int:
             )
         ).all()
     )
+    await (
+        db.commit()
+    )  # no connection is held while the provider embeds; each batch writes in a short transaction (PA19)
     for start in range(0, len(rows), EMBED_BATCH):
         batch = rows[start : start + EMBED_BATCH]
         vectors = await embedder.embed([text for _, text in batch], task="document")

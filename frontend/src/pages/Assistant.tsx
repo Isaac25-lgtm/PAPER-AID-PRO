@@ -9,7 +9,7 @@ import { Container } from "@/components/Layout";
 import { Alert, Button, Card, EmptyState, PageHeader, Spinner, Textarea } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import type { AssistantConversation, AssistantMessage } from "@/lib/generator";
+import { orderTurns, type AssistantConversation, type AssistantMessage } from "@/lib/generator";
 
 interface ConversationDetail extends AssistantConversation {
   messages: AssistantMessage[];
@@ -28,6 +28,7 @@ export default function AssistantPage() {
     queryKey: ["assistant-conversation", id],
     queryFn: () => api.get<ConversationDetail>(`/assistant/conversations/${id}`),
     enabled: Boolean(id),
+    refetchOnWindowFocus: true, // a message sent from the floating chat in another tab shows up here (PA13)
   });
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -82,7 +83,7 @@ export default function AssistantPage() {
   useEffect(() => {
     if (id) created.current = null;
   }, [id]);
-  const messages = id ? detail.data?.messages ?? [] : [];
+  const messages = id ? orderTurns(detail.data?.messages ?? []) : [];
   useEffect(() => {
     end.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, pending]);
@@ -90,7 +91,7 @@ export default function AssistantPage() {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     const content = draft.trim();
-    if (content && !send.isPending) send.mutate(content);
+    if (content && !send.isPending && ready) send.mutate(content);
   };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter while an input method is composing (Chinese, Japanese, Korean...) confirms the text, never sends (RG24).
@@ -100,6 +101,8 @@ export default function AssistantPage() {
       submit();
     }
   };
+  // Sending needs an affirmative answer from the server; loading, failure and "off" all keep it closed (PA03).
+  const ready = status.data?.ai === true;
   const aiOff = status.data && !status.data.ai;
 
   return (
@@ -109,6 +112,13 @@ export default function AssistantPage() {
         subtitle="Ask about your research and writing: topics, objectives, designs, sampling, analysis, structure and style. When it states what research found, it cites papers from your library, linked so you can check them."
         actions={<Button variant="secondary" size="sm" onClick={() => create.mutate()} loading={create.isPending}><MessageSquarePlus className="h-4 w-4" /> New conversation</Button>}
       />
+      {status.isError && (
+        <div className="mb-4">
+          <Alert kind="error" title="Could not check whether PaperAid AI is available">
+            <Button variant="secondary" size="sm" onClick={() => void status.refetch()}>Try again</Button>
+          </Alert>
+        </div>
+      )}
       {aiOff && (
         <div className="mb-4">
           <Alert kind="info" title={status.data?.enabled ? "AI is not available for your account yet" : "PaperAid AI is switched off for now"}>
@@ -157,8 +167,8 @@ export default function AssistantPage() {
           <form onSubmit={submit} className="flex items-end gap-2 border-t border-slate-200 p-3">
             <label htmlFor="assistant-input" className="sr-only">Your message</label>
             <Textarea id="assistant-input" rows={2} maxLength={4000} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
-              placeholder="Ask a question (Enter to send, Shift+Enter for a new line)" disabled={Boolean(aiOff)} />
-            <Button type="submit" loading={send.isPending} disabled={!draft.trim() || Boolean(aiOff)} aria-label="Send"><Send className="h-4 w-4" /></Button>
+              placeholder="Ask a question (Enter to send, Shift+Enter for a new line)" disabled={!ready} />
+            <Button type="submit" loading={send.isPending} disabled={!draft.trim() || !ready} aria-label="Send"><Send className="h-4 w-4" /></Button>
           </form>
         </Card>
       </div>

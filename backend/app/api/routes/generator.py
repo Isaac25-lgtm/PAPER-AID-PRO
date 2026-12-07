@@ -31,6 +31,7 @@ from app.errors import (
     ValidationFailed,
 )
 from app.security.auth import VerifiedUser, ai_allowed_for
+from app.services import privacy
 from app.services.ai.providers import llm_available
 from app.services.generator import decisions, jobs, pipeline, rulebook, sampling
 from app.services.generator.models import ProposalInputs, ProposalPlan, SampleSize, TitlePage
@@ -251,10 +252,10 @@ def _synced_inputs(inputs: ProposalInputs, plan: ProposalPlan) -> ProposalInputs
             "sampling_adjustment_source": size.adjustment_source.strip()
             if size.design_effect is not None or size.nonresponse_rate is not None
             else "",
-            "expected_participants": size.stated if stated else inputs.expected_participants,
-            "sample_rationale": size.rationale.strip()
-            if stated and size.stated is not None
-            else (inputs.sample_rationale if not stated else ""),
+            # What the student saved is what is kept, including clearing it; switching to a calculated method
+            # clears a stated target and its reason, so a later regeneration cannot bring them back (PA17).
+            "expected_participants": size.stated if stated else None,
+            "sample_rationale": size.rationale.strip() if stated and size.stated is not None else "",
         }
     )
 
@@ -333,6 +334,8 @@ async def create_project(body: ProjectIn, db: DB, user: VerifiedUser) -> Project
         sections={},
     )
     db.add(project)
+    # The title page's private values stay protected from AI on the account, even if the proposal is deleted (PA08).
+    await privacy.remember(db, user.id, body.title_page.model_dump())
     await db.commit()
     await db.refresh(project)
     return await _view(db, project)
