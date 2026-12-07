@@ -337,7 +337,7 @@ export function WorkspaceShell() {
           <Outlet />
         </main>
         <AssistantWidget />
-        <footer className="border-t border-slate-200">
+        <footer className="border-t border-slate-200 pb-[calc(var(--assistant-dock,0px)+env(safe-area-inset-bottom,0px))]">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4 text-xs text-slate-500">
             <span>© {new Date().getFullYear()} PaperAid Pro · Silver</span>
             <Link to="/terms" className="hover:text-slate-800">Terms</Link>

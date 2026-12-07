@@ -142,7 +142,23 @@ async def history(db: AsyncSession, conversation_id: uuid.UUID, limit: int = DET
             .limit(limit)
         )
     ).scalars()
-    return list(reversed(list(rows)))
+    return ordered_turns(list(reversed(list(rows))))
+
+
+def ordered_turns(messages: list[AssistantMessage]) -> list[AssistantMessage]:
+    """Each answer right after its own question, even when it arrived after a later question was answered (release
+    audit PA13). Answers without a link (older ones) stay where they were recorded."""
+    present = {m.id for m in messages}
+    answers = {m.reply_to: m for m in messages if m.role == "assistant" and m.reply_to in present}
+    out: list[AssistantMessage] = []
+    for m in messages:
+        if m.role == "assistant" and m.reply_to in present:
+            continue  # placed after its question
+        out.append(m)
+        answer = answers.get(m.id) if m.role == "user" else None
+        if answer is not None:
+            out.append(answer)
+    return out
 
 
 async def locked(db: AsyncSession, conversation_id: uuid.UUID) -> AssistantConversation | None:
@@ -241,7 +257,8 @@ async def reply(
             .limit(HISTORY_TURNS)
         )
     ).scalars()
-    turns = [{"role": m.role, "content": m.content} for m in reversed(list(earlier))]
+    # The model reads the conversation question by question, in the same order the student sees it (PA13).
+    turns = [{"role": m.role, "content": m.content} for m in ordered_turns(list(reversed(list(earlier))))]
     evidence = await relevant_papers(db, user, question.content)
     items = [EvidenceItem(e.marker, e.paper, (e.paper.abstract or "")[:ABSTRACT_CHARS], "abstract") for e in evidence]
     payload = {
@@ -301,13 +318,11 @@ async def reply(
     conversation = await locked(db, conversation_id)
     stored = await _answer_to(db, question_id)
     if stored is not None:  # another attempt answered this question first: one answer per question
+        _finish_turn(conversation, token)  # and this attempt still frees its own turn (release audit PA12)
         await db.commit()
         return stored
     db.add(message)
-    if conversation is not None:
-        if conversation.pending_token == token:
-            conversation.pending_since, conversation.pending_token = None, None
-        conversation.updated_at = datetime.now(UTC)
+    _finish_turn(conversation, token)
     try:
         await db.commit()
     except IntegrityError:  # uq_assistant_messages_reply_to: answered concurrently
@@ -315,6 +330,17 @@ async def reply(
         existing = await _answer_to(db, question_id)
         if existing is None:
             raise
+        _finish_turn(await locked(db, conversation_id), token)
+        await db.commit()
         return existing
     await db.refresh(message)
     return message
+
+
+def _finish_turn(conversation: AssistantConversation | None, token: uuid.UUID | None) -> None:
+    """An attempt that is ending frees the conversation, if it still holds it (a newer turn keeps its own marker)."""
+    if conversation is None:
+        return
+    if conversation.pending_token == token:
+        conversation.pending_since, conversation.pending_token = None, None
+    conversation.updated_at = datetime.now(UTC)

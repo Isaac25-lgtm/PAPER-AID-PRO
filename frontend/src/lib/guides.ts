@@ -137,7 +137,7 @@ export const GUIDES: Record<SectionKey, SectionGuide> = {
   },
   research: {
     key: "research",
-    title: "Research assistant",
+    title: "Ask my papers",
     path: "/research",
     summary: "Ask a question across papers you choose and get an answer in which every statement shows its source.",
     steps: [

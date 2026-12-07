@@ -19,7 +19,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import or_, select
+from sqlalchemy import literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DB, AppSettings
@@ -39,7 +39,13 @@ from app.services.scholarly.aggregator import (
     resolve_identifier_reporting,
     search_progressively,
 )
-from app.services.scholarly.identifiers import Identifier, exact_identifier, normalize_arxiv, parse_identifier
+from app.services.scholarly.identifiers import (
+    CANONICAL_ARXIV_SQL,
+    Identifier,
+    canonical_arxiv,
+    exact_identifier,
+    parse_identifier,
+)
 from app.services.scholarly.models import ALL_PROVIDERS, ProviderName, ProviderStatus, ScholarlyWork, Subject
 from app.services.scholarly.providers import available
 from app.services.scholarly.spelling import suggest_correction
@@ -68,7 +74,7 @@ async def _results(db: AsyncSession, works: list[ScholarlyWork]) -> list[WorkOut
     dois = [w.doi for w in works if w.doi]
     pmids = [w.pmid for w in works if w.pmid]
     # arXiv-only works match too, by the canonical identifier (re-audit S13), whatever form each side stored.
-    arxiv = {a for w in works if w.arxiv_id for a in (w.arxiv_id, normalize_arxiv(w.arxiv_id)) if a}
+    arxiv = {c for w in works if (c := canonical_arxiv(w.arxiv_id))}
     known: dict[str, Paper] = {}
     if dois or pmids or arxiv:
         rows = (
@@ -78,7 +84,7 @@ async def _results(db: AsyncSession, works: list[ScholarlyWork]) -> list[WorkOut
                     or_(
                         Paper.doi.in_(dois or [""]),
                         Paper.pmid.in_(pmids or [""]),
-                        Paper.arxiv_id.in_(sorted(arxiv) or [""]),
+                        literal_column(CANONICAL_ARXIV_SQL).in_(sorted(arxiv) or [""]),
                     ),
                 )
             )
@@ -89,10 +95,10 @@ async def _results(db: AsyncSession, works: list[ScholarlyWork]) -> list[WorkOut
             if paper.pmid:
                 known[f"pmid:{paper.pmid}"] = paper
             if paper.arxiv_id:
-                known[f"arxiv:{normalize_arxiv(paper.arxiv_id) or paper.arxiv_id}"] = paper
+                known[f"arxiv:{canonical_arxiv(paper.arxiv_id)}"] = paper
     results = []
     for w in works:
-        arxiv_key = f"arxiv:{normalize_arxiv(w.arxiv_id) or w.arxiv_id}" if w.arxiv_id else ""
+        arxiv_key = f"arxiv:{canonical_arxiv(w.arxiv_id)}" if w.arxiv_id else ""
         match = known.get(f"doi:{w.doi}") or known.get(f"pmid:{w.pmid}") or known.get(arxiv_key)
         results.append(
             WorkOut(

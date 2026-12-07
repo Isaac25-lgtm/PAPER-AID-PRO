@@ -57,7 +57,7 @@ describe("floating assistant", () => {
     expect(calls.gets).toEqual([]);
     await userEvent.click(open);
     expect(screen.getByRole("dialog", { name: "PaperAid AI" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Your message")).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "PaperAid AI" })).toHaveFocus(); // never a control that may be disabled (PA05)
   });
 
   it("starts a conversation, sends with a client id, remembers it, and shows the AI-labelled reply", async () => {
@@ -119,5 +119,53 @@ describe("floating assistant", () => {
   it("is not shown on the full PaperAid AI page", () => {
     show("/assistant/c1");
     expect(screen.queryByRole("button", { name: "Ask PaperAid AI" })).toBeNull();
+  });
+
+  it("PA03: sends nothing until the server says PaperAid AI is available, and offers a retry when it cannot tell", async () => {
+    calls.responses["/assistant/status"] = undefined; // the status read fails
+    const failing = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { api } = await import("@/lib/api");
+    const get = vi.spyOn(api, "get").mockImplementation((path: string) =>
+      path === "/assistant/status" ? Promise.reject(new Error("offline")) : Promise.resolve(undefined),
+    );
+    try {
+      show();
+      await userEvent.click(screen.getByRole("button", { name: "Ask PaperAid AI" }));
+      expect(await screen.findByText(/Could not check whether PaperAid AI is available/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Try again/ })).toBeInTheDocument();
+      const input = screen.getByLabelText("Your message");
+      expect(input).toBeDisabled();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(calls.posts).toEqual([]); // no empty conversation, no message
+    } finally {
+      get.mockRestore();
+      failing.mockRestore();
+    }
+  });
+
+  it("PA04/PA05: an open panel sets the guide aside, and Escape anywhere closes it", async () => {
+    show();
+    await userEvent.click(screen.getByRole("button", { name: "Ask PaperAid AI" }));
+    expect(document.documentElement.dataset.assistantOpen).toBe("true");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.documentElement.dataset.assistantOpen).toBeUndefined();
+    expect(screen.getByRole("button", { name: "Ask PaperAid AI" })).toHaveFocus();
+  });
+
+  it("PA06: the labelled button uses the accessible orange", () => {
+    show();
+    const button = screen.getByRole("button", { name: "Ask PaperAid AI" });
+    expect(button.className).toContain("bg-brand-700"); // white on brand-700 is 5.2:1 (brand-500 was 3.3:1)
+    expect(button.className).not.toContain("bg-brand-500");
+  });
+});
+
+describe("conversation order (PA13)", () => {
+  it("places each answer after its own question, keeping unlinked answers where they were", async () => {
+    const { orderTurns } = await import("@/lib/generator");
+    const m = (id: string, role: "user" | "assistant", reply_to?: string) => ({ id, role, content: id, citations: [], created_at: "", reply_to });
+    const ordered = orderTurns([m("qA", "user"), m("qB", "user"), m("aB", "assistant", "qB"), m("aA", "assistant", "qA"), m("old", "assistant")]);
+    expect(ordered.map((x) => x.id)).toEqual(["qA", "aA", "qB", "aB", "old"]);
   });
 });

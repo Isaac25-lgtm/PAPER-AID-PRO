@@ -138,6 +138,15 @@ async def _fresh_user(db: AsyncSession, user_id: uuid.UUID) -> User | None:
     return await db.get(User, user_id, populate_existing=True)
 
 
+async def _shared_user(db: AsyncSession, user_id: uuid.UUID) -> User | None:
+    """The account under a share lock: a revocation (an UPDATE of the row) waits until this transaction ends."""
+    return (
+        await db.execute(
+            select(User).where(User.id == user_id).with_for_update(read=True).execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
 def _refusal(user: User | None) -> str | None:
     """Why this step may not run now, or None. Checked when the step starts and at every stage (RG07)."""
     if user is None or not may_use_ai(user) or not llm_available():
@@ -193,8 +202,9 @@ async def run_generation(job_id: uuid.UUID) -> str:
         def usage() -> dict[str, int]:
             return _total(claim.prior_usage, meter.usage())
 
-        async def renew(name: str | None = None) -> None:
-            """Still ours, still allowed: renew the lease and store usage (with the calls reserved so far)."""
+        async def renew(name: str | None = None, *, hold: bool = False) -> None:
+            """Still ours, still allowed: renew the lease and store usage (with the calls reserved so far). `hold`:
+            keep the job row's lock and a share lock on the account until the caller commits its write (PA11)."""
             values: dict[str, Any] = {"lease_expires_at": _now() + LEASE, "usage": usage()}
             if name is not None:
                 values["stage"] = name
@@ -210,13 +220,22 @@ async def run_generation(job_id: uuid.UUID) -> str:
             if renewed.rowcount == 0:  # type: ignore[attr-defined]
                 await db.rollback()
                 raise _Superseded
-            refusal = _refusal(await _fresh_user(db, claim.user_id))
+            refusal = _refusal(await (_shared_user(db, claim.user_id) if hold else _fresh_user(db, claim.user_id)))
+            if hold:
+                if refusal:
+                    await db.rollback()
+                    raise _Stopped(refusal)
+                return  # the caller writes, then commits, releasing both locks
             await db.commit()
             if refusal:
                 raise _Stopped(refusal)
 
         async def stage(name: str) -> None:
             await renew(name)
+
+        # A provider's own retries (transport errors, 429, 5xx, a malformed answer) ask again before each new
+        # request: an account revoked mid-call gets no further dispatch (PA11).
+        meter.before_retry = renew
 
         try:
             # One absolute deadline for the whole attempt, whatever it is waiting for (re-audit S09).

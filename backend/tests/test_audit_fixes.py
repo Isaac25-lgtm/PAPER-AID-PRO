@@ -365,8 +365,19 @@ async def test_unverified_account_gets_only_public_data(client):
 
 # ------------------------------------------------------------------------- 10. React cache (frontend tests)
 # ------------------------------------------------------------------------- 11. per-caller rate limits
-async def test_anonymous_limits_are_per_caller_and_spoof_resistant(client, registries, settings):
+async def test_anonymous_limits_are_per_caller_and_spoof_resistant(client, registries, settings, monkeypatch):
     settings(trust_forwarded_for=True, rate_limit_search_per_min=1)
+    # The limiter's clock is pinned mid-minute, so the four requests always share one window (release audit PA20).
+    from datetime import UTC, datetime
+
+    from app.security import rate_limit
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return datetime(2026, 12, 7, 12, 0, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(rate_limit, "datetime", Pinned)
 
     async def search(xff):
         return await client.get("/api/v1/discovery/search", params={"q": "malaria"}, headers={"X-Forwarded-For": xff})

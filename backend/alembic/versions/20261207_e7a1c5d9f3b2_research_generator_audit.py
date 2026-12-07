@@ -28,6 +28,24 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+# Shared with the verification revision f3b8d2c6a915.
+RECONCILE_ACTIVE = (
+    "UPDATE generation_jobs SET status = 'failed', attempt_token = NULL, lease_expires_at = NULL, stage = '', "
+    "finished_at = now(), error = 'Closed during an upgrade: only one step per student can be active. Please run it "
+    "again.' WHERE status IN ('queued', 'running') AND id IN (SELECT id FROM (SELECT id, row_number() OVER "
+    "(PARTITION BY user_id ORDER BY created_at DESC, id DESC) AS position FROM generation_jobs WHERE status IN "
+    "('queued', 'running')) ranked WHERE position > 1)"
+)
+# The constraint is looked up on its own table in the current schema (PA15), never by name alone.
+ENSURE_EVIDENCE_CONSTRAINT = (
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
+    "JOIN pg_namespace n ON n.oid = t.relnamespace WHERE c.conname = 'uq_generation_evidence_identity' "
+    "AND t.relname = 'generation_evidence' AND n.nspname = current_schema() AND c.contype = 'u') "
+    "THEN ALTER TABLE generation_evidence ADD CONSTRAINT uq_generation_evidence_identity "
+    "UNIQUE (project_id, identity); END IF; END $$"
+)
+
+
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     # Research projects: chapters are linked through `sections` only.
@@ -43,6 +61,9 @@ def upgrade() -> None:
     )
     op.execute("CREATE INDEX IF NOT EXISTS ix_generation_jobs_user_status ON generation_jobs (user_id, status)")
     op.execute("CREATE INDEX IF NOT EXISTS ix_generation_jobs_status_queued ON generation_jobs (status, queued_at)")
+    # Before the index: a database may hold several active steps for one student from before the rule (release audit
+    # PA14). The newest stays; the others are closed with a plain reason, deterministically.
+    op.execute(RECONCILE_ACTIVE)
     # S02: at most one active step per student, whatever the request interleaving.
     op.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_generation_jobs_active_user ON generation_jobs (user_id) "
@@ -57,11 +78,7 @@ def upgrade() -> None:
         " 'UTF8')), 'hex') WHERE identity IS NULL"
     )
     op.execute("ALTER TABLE generation_evidence ALTER COLUMN identity SET NOT NULL")
-    op.execute(
-        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_generation_evidence_identity') "
-        "THEN ALTER TABLE generation_evidence ADD CONSTRAINT uq_generation_evidence_identity "
-        "UNIQUE (project_id, identity); END IF; END $$"
-    )
+    op.execute(ENSURE_EVIDENCE_CONSTRAINT)
     op.execute("CREATE INDEX IF NOT EXISTS ix_generation_evidence_paper ON generation_evidence (paper_id)")
 
     # S03: one row per admitted step, kept for two days by maintenance; never deleted with a project.

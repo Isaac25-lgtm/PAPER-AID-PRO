@@ -130,7 +130,12 @@ async def search_evidence_corrected(
     candidates = max(limit * 4, 24)
     fused: dict[uuid.UUID, float] = {}
     chunks: dict[uuid.UUID, PaperChunk] = {}
-    vector = await _embed_query(query) if use_embeddings else None
+    vector = None
+    if use_embeddings:
+        # The authorised inputs are already in hand: end the read transaction so no pooled connection waits on the
+        # embedding provider (release audit PA19). Callers have no pending writes at this point.
+        await db.commit()
+        vector = await _embed_query(query)
     keyword = await _fts(db, query, paper_ids, candidates)
     corrected: str | None = None
     if not keyword:

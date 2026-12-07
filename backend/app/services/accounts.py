@@ -47,6 +47,7 @@ from app.db.models import (
     Paper,
     PaperAuthor,
     PaperVisibility,
+    PrivateDetail,
     ResearchProject,
     StorageDeletion,
     User,
@@ -301,6 +302,16 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                 "role": user.role.value,
                 "accepted_policy_version": user.accepted_policy_version,
                 "preferences": user.preferences,
+                # Details PaperAid keeps out of every AI request (title-page name, registration number, supervisor).
+                "private_details": list(
+                    (
+                        await db.execute(
+                            select(PrivateDetail.detail)
+                            .where(PrivateDetail.user_id == user.id)
+                            .order_by(PrivateDetail.created_at)
+                        )
+                    ).scalars()
+                ),
             },
         )
         consents = (
@@ -622,6 +633,7 @@ async def _build_export(db: AsyncSession, user: User) -> tempfile.SpooledTempora
                             "citations": m.citations,
                             "model": m.model,
                             "client_id": m.client_id,
+                            "reply_to": m.reply_to,  # an answer: the question it answers
                             "at": m.created_at,
                         }
                         for m in said

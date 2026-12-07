@@ -44,6 +44,7 @@ class MessageOut(BaseModel):
     content: str
     citations: list[dict[str, Any]]
     model: str | None = None  # set on AI-written replies: the interface labels them as AI-generated
+    reply_to: uuid.UUID | None = None  # an answer: the question it answers (PA13)
     created_at: datetime
 
     model_config = {"from_attributes": True}

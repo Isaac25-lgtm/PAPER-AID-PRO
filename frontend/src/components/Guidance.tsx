@@ -80,7 +80,7 @@ export function SectionGuide({ section }: { section: SectionKey; className?: str
         type="button"
         onClick={() => setCollapsed(false)}
         aria-expanded={false}
-        className="fixed bottom-[calc(1rem+var(--assistant-dock,0px))] right-4 z-30 flex items-center gap-2 rounded-full border border-slate-200 bg-white py-2 pl-2 pr-4 text-sm font-medium text-slate-900 shadow-lg transition hover:border-slate-300"
+        className="fixed bottom-[calc(1rem+var(--assistant-dock,0px))] right-4 z-30 flex items-center [html[data-assistant-open]_&]:hidden gap-2 rounded-full border border-slate-200 bg-white py-2 pl-2 pr-4 text-sm font-medium text-slate-900 shadow-lg transition hover:border-slate-300"
       >
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-white"><Play className="h-3 w-3" aria-hidden /></span>
         How {guide.title} works
@@ -90,7 +90,7 @@ export function SectionGuide({ section }: { section: SectionKey; className?: str
   return (
     <section
       aria-label={`How ${guide.title} works`}
-      className="fixed inset-x-3 bottom-[calc(0.75rem+var(--assistant-dock,0px))] z-30 max-h-[min(72vh,620px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-x-auto sm:right-4 sm:w-[420px]"
+      className="fixed inset-x-3 bottom-[calc(0.75rem+var(--assistant-dock,0px))] z-30 max-h-[min(72vh,620px)] [html[data-assistant-open]_&]:hidden overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-x-auto sm:right-4 sm:w-[420px]"
     >
       <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
         <div className="min-w-0 flex-1">
@@ -286,7 +286,7 @@ const TOUR = [
   { icon: Compass, title: "1. Find papers", body: "Discover searches major scholarly databases in every field at once; choose a subject to focus it. Save to library brings in a paper with metadata from the official registry.", to: "/discover" },
   { icon: LibraryBig, title: "2. Build your library", body: "Your Library holds saved papers and your own PDFs. Organise them into collections, add notes and tags, and import or export BibTeX and RIS.", to: "/library" },
   { icon: FileText, title: "3. Write with citations", body: "Documents start from a guided outline for your study design. Cite from your library at the cursor; the reference list builds itself in your chosen style.", to: "/documents" },
-  { icon: FlaskConical, title: "4. Ask your sources", body: "The Research assistant answers questions across papers you choose, and every statement links to the passage it came from. Deep research goes further: it searches the databases and the web for new sources and writes a checked report.", to: "/research" },
+  { icon: FlaskConical, title: "4. Ask your sources", body: "Ask my papers answers questions across papers you choose, and every statement links to the passage it came from. Deep research goes further: it searches the databases and the web for new sources and writes a checked report. For general help with your research and writing, use PaperAid AI (the chat button).", to: "/research" },
   { icon: Quote, title: "5. Check your references", body: "Before you submit, Citation tools check each reference against Crossref and format identifiers in 18 styles, from APA and Harvard to OSCOLA and IEEE.", to: "/tools/citations" },
   { icon: BookOpen, title: "Help is always one click away", body: "Each page has a “How to use” guide, and Help in the sidebar opens guides for every section.", to: null },
 ] as const;

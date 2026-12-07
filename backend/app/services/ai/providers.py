@@ -17,7 +17,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -66,6 +66,9 @@ class Meter:
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     reasons: list[str] = field(default_factory=list)
+    # Set by a background step: called before every repeated request (a retry), so a step that may no longer run
+    # sends nothing more (release audit PA11).
+    before_retry: Callable[[], Awaitable[None]] | None = None
 
     def seconds_left(self) -> float | None:
         return None if self.deadline is None else self.deadline - time.monotonic()
@@ -439,6 +442,8 @@ class DeepSeekLLM:
         client, slots = _deepseek_pool.get()
         for attempt in range(DEEPSEEK_TRANSIENT_RETRIES + 1):
             last = attempt == DEEPSEEK_TRANSIENT_RETRIES
+            if attempt and meter is not None and meter.before_retry is not None:
+                await meter.before_retry()  # a step that may no longer run sends nothing more (PA11)
             try:
                 # The deadline covers waiting for a connection slot too (re-audit S09). A request is counted when it
                 # is sent, whatever comes back: one that times out may still be billed (S07).
@@ -518,6 +523,8 @@ class DeepSeekLLM:
         body = self._body(guided, prompt, max_tokens, json_mode=True)
         defs = shape.get("$defs", {})
         for attempt in range(2):
+            if attempt and (meter := current_meter()) is not None and meter.before_retry is not None:
+                await meter.before_retry()
             content, model = await self._complete(body)
             if not content.strip():
                 log.warning("deepseek.blank_json", extra={"attempt": attempt})

@@ -584,6 +584,21 @@ class GenerationAdmission(Base):
     )
 
 
+class PrivateDetail(Base):
+    """A detail of the person's own that never reaches an AI provider: the name, registration number and supervisor
+    from a proposal's title page. Kept on the account, not the proposal, so chapters keep their protection after the
+    proposal is deleted (release audit PA08). Removed with the account; listed in its data export."""
+
+    __tablename__ = "private_details"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    detail: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (UniqueConstraint("user_id", "detail", name="uq_private_details_user_detail"),)
+
+
 class GenerationEvidence(Base):
     """A piece of evidence a research project may cite: a statement, the source's own words, and the paper it comes
     from. Writers cite it only by token (E + six hex digits); assembly turns each token into a real citation."""

@@ -196,7 +196,24 @@ export interface AssistantMessage {
   content: string;
   citations: AssistantCitation[];
   model?: string | null; // set on AI-written replies (labelled as AI-generated)
+  reply_to?: string | null; // an answer: the question it answers
   created_at: string;
+}
+
+/** Messages as a conversation reads: each answer right after its own question, even when it arrived after a later
+ * question was answered (release audit PA13). Answers without a link (older ones) stay where they were recorded. */
+export function orderTurns(messages: AssistantMessage[]): AssistantMessage[] {
+  const present = new Set(messages.map((m) => m.id));
+  const answers = new Map<string, AssistantMessage>();
+  for (const m of messages) if (m.role === "assistant" && m.reply_to && present.has(m.reply_to)) answers.set(m.reply_to, m);
+  const out: AssistantMessage[] = [];
+  for (const m of messages) {
+    if (m.role === "assistant" && m.reply_to && present.has(m.reply_to)) continue; // placed after its question
+    out.push(m);
+    const answer = m.role === "user" ? answers.get(m.id) : undefined;
+    if (answer) out.push(answer);
+  }
+  return out;
 }
 
 export interface AssistantConversation {
