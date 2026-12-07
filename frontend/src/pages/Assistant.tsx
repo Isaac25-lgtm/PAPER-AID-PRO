@@ -83,7 +83,9 @@ export default function AssistantPage() {
     if (id) created.current = null;
   }, [id]);
   const messages = id ? detail.data?.messages ?? [] : [];
-  useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [messages.length, pending]);
+  useEffect(() => {
+    end.current?.scrollIntoView?.({ block: "end" });
+  }, [messages.length, pending]);
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();

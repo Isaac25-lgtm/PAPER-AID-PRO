@@ -30,7 +30,9 @@ export default function DeepResearchPage() {
   const { user } = useAuth();
   // A question handed over from "Ask my papers" arrives in memory, never in the address (audit SF02).
   const [question, setQuestion] = useState(() => peekHandover(user?.id, "deep")?.question ?? "");
-  useEffect(() => clearHandover("deep"), []);
+  useEffect(() => {
+    clearHandover("deep");
+  }, []);
   const [subject, setSubject] = useState<Subject>("all");
   const [yearFrom, setYearFrom] = useState("");
   const [yearTo, setYearTo] = useState("");

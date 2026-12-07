@@ -257,7 +257,9 @@ export function WorkspaceShell() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawer, setDrawer] = useState(false);
   const location = useLocation();
-  useEffect(() => setDrawer(false), [location.pathname]);
+  useEffect(() => {
+    setDrawer(false);
+  }, [location.pathname]);
   // The phone drawer is a modal: focus moves into it, Tab stays inside, Escape closes it and focus returns to the
   // menu button; the page behind is inert meanwhile (workspace audit).
   const drawerRef = useRef<HTMLDivElement>(null);

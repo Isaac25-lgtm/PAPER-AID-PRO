@@ -157,7 +157,9 @@ function PlanSection({ project, busy, aiReady, onStart, onSaved }: { project: Re
     : ["PaperAid's independent review did not approve this plan. Read it carefully before you approve it."];
   const assumed = plan?.sampling_assumed ?? [];
   const mustConfirm = negative || raised.length > 0 || assumed.length > 0; // re-audit S16
-  useEffect(() => setAcknowledged(false), [project.plan_version]);
+  useEffect(() => {
+    setAcknowledged(false);
+  }, [project.plan_version]);
   const approve = useMutation({
     mutationFn: () => api.post<ResearchProject>(`/generator/projects/${project.id}/plan/approve`, { base_version: project.plan_version, acknowledged }),
     onSuccess: onSaved,
@@ -378,7 +380,9 @@ function SampleSection({ project, busy, onSaved }: { project: ResearchProject; b
     project.plan?.sample_size ?? { ...DEFAULT_SAMPLE, population: project.inputs.population_size, population_source: project.inputs.population_source };
   const [sample, setSample] = useState<SampleSize>(initial);
   const planVersion = project.plan_version;
-  useEffect(() => setSample(initial()), [planVersion]);
+  useEffect(() => {
+    setSample(initial());
+  }, [planVersion]);
   const num = (value: string) => (value === "" ? null : Number(value));
 
   const calc = useMutation({ mutationFn: () => api.post<{ size: number | null; steps: string; missing: string }>(`/generator/projects/${project.id}/sample-size`, { sample_size: sample }) });

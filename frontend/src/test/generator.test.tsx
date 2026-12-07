@@ -379,6 +379,27 @@ describe("assistant", () => {
     expect(sent[0]!.client_id).toBe(sent[1]!.client_id);
   });
 
+  it("PA01: leaving the page never hands React the browser's scroll promise as an effect cleanup", async () => {
+    // Some Chrome builds return a Promise from scrollIntoView; returning it from an effect crashed the whole workspace.
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = () => Promise.resolve() as unknown as void;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      calls.responses["/assistant/conversations/c1"] = {
+        ...CONVERSATION,
+        messages: [{ id: "m1", role: "user", content: "Hello", citations: [], created_at: "" }],
+      };
+      const view = wrap(<AssistantPage />, "/assistant/c1", "/assistant/:id");
+      expect(await screen.findByText("Hello")).toBeInTheDocument();
+      view.unmount();
+      const effectReturns = errors.mock.calls.filter((args) => String(args[0]).includes("must not return anything besides a function"));
+      expect(effectReturns).toEqual([]);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      errors.mockRestore();
+    }
+  });
+
   it("labels the assistant's replies as AI-generated", async () => {
     calls.responses["/assistant/conversations/c1"] = {
       ...CONVERSATION,
